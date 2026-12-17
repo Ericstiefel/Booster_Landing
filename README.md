@@ -35,8 +35,8 @@ how well the agent flies. So far it has only been tested on an NVIDIA card. You 
 (PowerShell), with [Git](https://git-scm.com/downloads):
 
 ```
-git clone https://github.com/Ericstiefel/Booster_Landing.git
-cd Booster_Landing
+git clone https://github.com/Ericstiefel/Rocket_Env.git
+cd Rocket_Env
 ./play.bat
 ```
 
