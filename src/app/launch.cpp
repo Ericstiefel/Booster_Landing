@@ -509,7 +509,8 @@ static void draw_launch_hud(Renderer& r, const MissionRecording& rec, const Scen
         line(past ? fmt("  highest %.1f kPa at T+%.0f s", s.stack.max_q / 1000, s.stack.max_q_at) : "", kDim);
         line(fmt("Side load    %8.0f %% of limit", 100 * e.f.bend / bend_most), e.f.bend > 0.6f * bend_most ? kRed : kWhite);
     }
-    line(std::string("Camera: ") + cam_label(info.cam, s) + fmt("  %.3gx", info.speed >= 10 ? roundf(info.speed) : roundf(info.speed * 10) / 10) + (info.paused ? "  PAUSED" : ""), kDim);
+    if (info.cam < 0) line(info.speed == 1 ? "" : fmt("Shown at %.1fx speed", info.speed), kDim);
+    else line(std::string("Camera: ") + cam_label(info.cam, s) + fmt("  %.3gx", info.speed >= 10 ? roundf(info.speed) : roundf(info.speed * 10) / 10) + (info.paused ? "  PAUSED" : ""), kDim);
 
     // What has happened lately.
     int last = -1;
@@ -710,9 +711,11 @@ struct FilmShot {
     FilmCamera cam; int mode;       // mode: for the director's own cameras
     bool ship;
     const char* title;              // starts a chapter: named in the corner, and faded in
+    float panels = 0;               // s of film that the telemetry is up for, from its start
     float to() const { return from + seconds * rate; }
 };
 
+constexpr float kPanelScale = 1.2f;  // larger than in the window: films are watched on phones
 constexpr float kBetweenCatches = 43.38f;  // s of film: the music's first and second chorus
 
 static std::vector<FilmShot> film_shots(const MissionRecording& r) {
@@ -737,14 +740,17 @@ static std::vector<FilmShot> film_shots(const MissionRecording& r) {
     add(-3.2f, 5.0f, 1, FC_PAD, 0, false, "Liftoff");
     add(2.2f, 6.5f, 1, FC_DIRECTOR, CAM_TOWER, false);
     add(52, 3.5f, 1, FC_DIRECTOR, CAM_CHASE, false);
+    for (FilmShot& s : f) s.panels = s.seconds;  // the engines on show for the launch and both landings
     add(part - 1.8f, 5.4f, 1, FC_DIRECTOR, CAM_SPLIT, false, "Stage separation");
     add(part + 4, 4.0f, 2, FC_DIRECTOR, CAM_FLIP, false);
     add(boost + 4, 2.8f, 2, FC_DIRECTOR, CAM_CHASE, false);
+    const size_t landing = f.size();
     add(lit - 12, 4.2f, 1.5f, FC_FINS, 0, false, "Booster catch");
     add(lit - 1.5f, 4.2f, 0.7f, FC_ENGINES, 0, false);
     add(lit + 1.4f, maxf(low - lit - 1.4f, 1.5f), 1, FC_DIRECTOR, CAM_GROUND, false);
     add(low, close - low, 1, FC_DIRECTOR, CAM_TOWER, false);
     add(close, (caught - close) / 0.8f + 3.6f, 0.8f, FC_ARMS, 0, false);
+    for (size_t i = landing; i < f.size(); ++i) f[i].panels = f[i].seconds;
     if (r.home.empty()) return f;
 
     const float air = r.home.front().clock, belly = event_at(r, "Belly flop", r.end()), flip = event_at(r, "Ship flips upright", r.end()), home = event_at(r, "Ship caught", r.end());
@@ -758,6 +764,7 @@ static std::vector<FilmShot> film_shots(const MissionRecording& r) {
     add(o.first + 2 * o.every + 6, 4.5f, 3, FC_TOUR, 0, true);
     add(air + 0.22f * (belly - air), 4.2f, 5, FC_DIRECTOR, CAM_CHASE, true, "Ship catch");
     add(level - 3, 3.6f, 1.5f, FC_DIRECTOR, CAM_CHASE, true);
+    const size_t flipping = f.size();
     add(fire - 2.2f, 5.0f, 1, FC_DIRECTOR, CAM_FLIP, true);
     add(fire + 2.8f, (over - fire - 2.8f) / 0.7f, 0.7f, FC_PAIR, 0, true);
     add(over, (home - over) / 0.8f, 0.8f, FC_SHIP_ARMS, 0, true);
@@ -765,7 +772,9 @@ static std::vector<FilmShot> film_shots(const MissionRecording& r) {
     for (size_t i = first; i < f.size(); ++i) between += f[i].seconds;
     f[first].seconds += 0.5f * (kBetweenCatches - between);  // the satellites take up the slack
     f[first + 2].seconds += 0.5f * (kBetweenCatches - between);
+    for (size_t i = flipping; i < f.size(); ++i) f[i].panels = f[i].seconds;
     add(home, 16.5f, 1, FC_AROUND, 0, true);
+    f.back().panels = 4;
     return f;
 }
 
@@ -793,11 +802,11 @@ static Camera film_camera(const FilmShot& f, const MissionRecording& r, const Sc
     }
     case FC_ARMS: return set(circle(v3(w.catch_x, 0, w.rail_z), -58 + 26 * u, 112, 6), v3(w.catch_x - 4, 0, w.rail_z - 22), 48);
     case FC_PAIR:  // both towers: one full, one waiting
-        return set(circle(between, -74 + 5 * u, 400 - 25 * u, 26), between + v3(0, 0, 105), 50);
+        return set(circle(between, -74 + 5 * u, 400 - 25 * u, 26), between + v3(0, 0, 105), 62);
     case FC_SHIP_ARMS:  // past the ship to the booster on the other tower
-        return set(circle(one, -22 + 5 * u, 165, 138), one + v3(-30, 8, 100), 46);
+        return set(circle(one, -22 + 5 * u, 165, 138), one + v3(-30, 8, 100), 50);
     case FC_AROUND:  // on from there: out, up and round over the sea until both stand side by side
-        return set(circle(one * (1 - 0.5f * e), -17 - 100 * e, 165 + 260 * e, 138 + 50 * e), one * (1 - 0.5f * e) + v3(-30 * (1 - e), 8 * (1 - e), 100 - 25 * e), 46 + 8 * e);
+        return set(circle(one * (1 - 0.5f * e), -17 - 100 * e, 165 + 260 * e, 138 + 50 * e), one * (1 - 0.5f * e) + v3(-30 * (1 - e), 8 * (1 - e), 100 - 25 * e), 50 + 4 * e);
     case FC_TOUR: return tour_camera(c, s, r, t);
     default: return launch_camera(f.mode, c, s, t);
     }
@@ -826,11 +835,17 @@ static int export_film(const LaunchView& o, const MissionRecording& rec, Rendere
             start_at_ship(s);
             steel.seek(rec, t);
             ren.draw(s.view, steel, film_camera(f, rec, s, t), now, o.w, o.h);
+            if (o.overlay && now - start < f.panels) {
+                const bool before = i && shots[i - 1].panels >= shots[i - 1].seconds, after = !last && shots[i + 1].panels > 0;
+                const float in = before || f.title ? 1.0f : ease(now - start, 0, 0.5f), out = after || (closing && !last) ? 1.0f : 1 - ease(now - start, f.panels - 0.6f, f.panels);
+                draw_launch_hud(ren, rec, s, t, {-1, f.rate, false, "", ""}, (int)(o.w / kPanelScale), (int)(o.h / kPanelScale));
+                ren.flush_overlay(kPanelScale, minf(in, out));
+            }
             const float age = now - chapter, show = minf(ease(age, 0.3f, 0.8f), 1 - ease(age, 3.2f, 3.8f));
             if (o.overlay && show > 0) {
                 const float big = 0.062f * o.h;
                 ren.title(0.05f * o.w, 0.84f * o.h, title, kWhite, big, show);
-                ren.title(0.05f * o.w, 0.84f * o.h + 1.1f * big, clock_text(rec.shown(t)), kAmber, 0.5f * big, show);
+                if (f.panels <= 0) ren.title(0.05f * o.w, 0.84f * o.h + 1.1f * big, clock_text(rec.shown(t)), kAmber, 0.5f * big, show);
             }
             const float dark = maxf(f.title ? 1 - ease(now - start, 0, 0.25f) : 0.0f, closing ? ease(now, end - (last ? 1.5f : 0.25f), end) : 0.0f);
             if (dark > 0) ren.bar(0, 0, (float)o.w, (float)o.h, v3(0, 0, 0), dark);

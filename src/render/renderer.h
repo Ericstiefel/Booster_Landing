@@ -70,7 +70,7 @@ public:
     // Large lettering, drawn over everything else; height in pixels, y its top.
     void title(float x, float y, const std::string& s, V3 color, float height, float alpha = 1);
     float title_w(const std::string& s, float height) const;
-    void flush_overlay();
+    void flush_overlay(float scale = 1, float alpha = 1);
     void present(int win_w, int win_h);  // copy the image to the window
     void read_pixels(std::vector<unsigned char>& rgb);  // bottom row first
     bool save_png(const char* path);

@@ -12,7 +12,7 @@ a new agent and running the tests need one.
 [![Liftoff, staging, and both halves of the rocket caught by their towers](media/preview.webp)](media/showcase.mp4)
 
 **Click it for the full film:** one mission in under two minutes. Liftoff, stage separation, the booster's catch, the
-Starlinks, and the ship caught on the tower next to it. The trained agents land both.
+Starlinks, and the ship caught on the tower next to it. The trained agents land both. The panels show every engine as it lights.
 
 ## Quick start
 

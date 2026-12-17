@@ -619,7 +619,7 @@ MissionRecording fly_mission(const LaunchConfig& c, int id, unsigned seed, const
         int was = -1;
         bool agent = false;
         for (const HomeFrame& f : r.home) {
-            if (f.agent && !agent) event(f.clock, "Trained agent flies the ship");
+            if (f.agent && !agent) event(f.clock, "Agent flies the ship");
             agent = f.agent;
             if (f.phase == was) continue;
             was = f.phase;

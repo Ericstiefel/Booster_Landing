@@ -868,12 +868,13 @@ void Renderer::lamp(float x, float y, float r, float level, bool dead) {
     disc(x, y, r * 2.1f, v3(1.0f, 0.55f, 0.15f), 0.30f * on);          // glow
     disc(x, y, r * 1.12f, hot, on);
 }
-void Renderer::flush_overlay() {
+void Renderer::flush_overlay(float scale, float alpha) {
+    if (alpha < 1) for (std::vector<float>* v : {&text_verts_, &title_verts_}) for (size_t i = 7; i < v->size(); i += 8) (*v)[i] *= alpha;
     glBindFramebuffer(GL_FRAMEBUFFER, out_fbo_);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glUseProgram(text_prog_);
-    glUniform2f(loc(text_prog_, "uSize"), (float)w_, (float)h_);
+    glUniform2f(loc(text_prog_, "uSize"), w_ / scale, h_ / scale);
     glUniform1i(loc(text_prog_, "uTex"), 0);
     glBindVertexArray(text_vao_);
     glBindBuffer(GL_ARRAY_BUFFER, text_vbo_);
