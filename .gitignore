@@ -1,0 +1,19 @@
+# Build output
+build/
+.vs/
+.vscode/
+
+# Screenshots, recordings, videos and music. The one video on show is media/showcase.mp4, with media/preview.webp as its preview.
+captures/
+*.mp4
+*.rlog
+*.mp3
+*.m4a
+*.wav
+!media/showcase.mp4
+
+# Agents and training logs. Only the finished agent is kept.
+*.policy
+*.policy.csv
+*.policy.latest
+!policies/agent.policy
