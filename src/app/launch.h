@@ -10,7 +10,7 @@ struct LaunchView {
     int pick = 0, cam = -1, w = 1600, h = 900, fps = 60;
     int follow = FOLLOW_AUTO;
     float time = 0, speed = 1;   // time: s from T-0
-    bool overlay = true;
+    bool overlay = true, film = false;  // film: the short one, with the best of the flight
     unsigned seed = 1;
     const char *shot = nullptr, *video = nullptr;
     Camera free_cam;

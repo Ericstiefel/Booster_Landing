@@ -700,6 +700,152 @@ static int export_video(const LaunchView& o, const MissionRecording& rec, Render
     return 0;
 }
 
+// ---- The short film ----
+
+// The best of the flight in under two minutes: each shot is a stretch of the flight, a camera
+// and how fast time runs.
+enum FilmCamera { FC_DIRECTOR, FC_PAD, FC_FINS, FC_ENGINES, FC_ARMS, FC_TOUR, FC_PAIR, FC_SHIP_ARMS, FC_AROUND };
+struct FilmShot {
+    float from, seconds, rate;      // s from T-0; s of film; s of flight per s of film
+    FilmCamera cam; int mode;       // mode: for the director's own cameras
+    bool ship;
+    const char* title;              // starts a chapter: named in the corner, and faded in
+    float to() const { return from + seconds * rate; }
+};
+
+constexpr float kBetweenCatches = 43.38f;  // s of film: the music's first and second chorus
+
+static std::vector<FilmShot> film_shots(const MissionRecording& r) {
+    std::vector<FilmShot> f;
+    auto add = [&](float from, float seconds, float rate, FilmCamera cam, int mode, bool ship, const char* title = nullptr) { f.push_back({from, seconds, rate, cam, mode, ship, title}); };
+    const OrbitConfig& o = r.up.cfg.orbit;
+    const float part = r.part, boost = event_at(r, "Boostback burn", part + 20);
+    float caught = r.landed();  // when its pins touch the rails
+    for (const BoosterFrame& b : r.back) if (b.e.touched) { caught = b.clock; break; }
+    float lit = caught - 20, low = caught - 10, close = caught - 5;  // landing engines; 700 m and 25 m above the arms
+    bool burned = false;
+    for (size_t i = r.back.size(); i-- > 0 && r.back[i].clock > caught - 30;) {
+        const EnvState& e = r.back[i].e;
+        const float above = e.pos.z - r.back.back().e.pos.z;
+        if (above < 25) close = r.back[i].clock;
+        if (above < 700) low = r.back[i].clock;
+        int burning = 0;
+        for (int k = 0; k < kEngines; ++k) burning += e.f.level[k] > 0.3f;
+        if (burning >= 3) { lit = r.back[i].clock; burned = true; }
+        else if (burned && !burning) break;  // it may have tried them for a moment before
+    }
+    add(-3.2f, 5.0f, 1, FC_PAD, 0, false, "Liftoff");
+    add(2.2f, 6.5f, 1, FC_DIRECTOR, CAM_TOWER, false);
+    add(52, 3.5f, 1, FC_DIRECTOR, CAM_CHASE, false);
+    add(part - 1.8f, 5.4f, 1, FC_DIRECTOR, CAM_SPLIT, false, "Stage separation");
+    add(part + 4, 4.0f, 2, FC_DIRECTOR, CAM_FLIP, false);
+    add(boost + 4, 2.8f, 2, FC_DIRECTOR, CAM_CHASE, false);
+    add(lit - 12, 4.2f, 1.5f, FC_FINS, 0, false, "Booster catch");
+    add(lit - 1.5f, 4.2f, 0.7f, FC_ENGINES, 0, false);
+    add(lit + 1.4f, maxf(low - lit - 1.4f, 1.5f), 1, FC_DIRECTOR, CAM_GROUND, false);
+    add(low, close - low, 1, FC_DIRECTOR, CAM_TOWER, false);
+    add(close, (caught - close) / 0.8f + 3.6f, 0.8f, FC_ARMS, 0, false);
+    if (r.home.empty()) return f;
+
+    const float air = r.home.front().clock, belly = event_at(r, "Belly flop", r.end()), flip = event_at(r, "Ship flips upright", r.end()), home = event_at(r, "Ship caught", r.end());
+    float level = flip - 15, fire = flip + 3, over = home - 4;  // last level fall; landing engines; its base 30 m above where it ends
+    for (const HomeFrame& h : r.home) if (h.clock > belly + 20 && h.clock < flip - 8 && fabsf(rotate(h.e.q, v3(0, 0, 1)).z) < 0.06f) level = h.clock;
+    for (const HomeFrame& h : r.home) if (h.clock >= flip && h.e.f.level[0] + h.e.f.level[1] + h.e.f.level[2] > 0.3f) { fire = h.clock; break; }
+    for (const HomeFrame& h : r.home) if (h.e.pos.z - r.home.back().e.pos.z < 30) { over = h.clock; break; }
+    const size_t first = f.size();
+    add(o.first + 1, 5.0f, 2.4f, FC_TOUR, 0, true, "Starlink deploy");
+    add(o.first + o.every + 1, 4.5f, 2.6f, FC_TOUR, 0, true);
+    add(o.first + 2 * o.every + 6, 4.5f, 3, FC_TOUR, 0, true);
+    add(air + 0.22f * (belly - air), 4.2f, 5, FC_DIRECTOR, CAM_CHASE, true, "Ship catch");
+    add(level - 3, 3.6f, 1.5f, FC_DIRECTOR, CAM_CHASE, true);
+    add(fire - 2.2f, 5.0f, 1, FC_DIRECTOR, CAM_FLIP, true);
+    add(fire + 2.8f, (over - fire - 2.8f) / 0.7f, 0.7f, FC_PAIR, 0, true);
+    add(over, (home - over) / 0.8f, 0.8f, FC_SHIP_ARMS, 0, true);
+    float between = 3.6f;
+    for (size_t i = first; i < f.size(); ++i) between += f[i].seconds;
+    f[first].seconds += 0.5f * (kBetweenCatches - between);  // the satellites take up the slack
+    f[first + 2].seconds += 0.5f * (kBetweenCatches - between);
+    add(home, 16.5f, 1, FC_AROUND, 0, true);
+    return f;
+}
+
+static Camera film_camera(const FilmShot& f, const MissionRecording& r, const Scene& s, float t) {
+    const LaunchConfig& c = r.up.cfg;
+    const WorldConfig& w = c.sim.world;
+    const float u = clampf((t - f.from) / (f.seconds * f.rate), 0.0f, 1.0f), e = u * u * (3 - 2 * u);
+    const EnvState& b = s.hull;
+    const V3 one = c.site.tower1(), between = one * 0.5f;
+    auto circle = [](V3 about, float deg, float away, float up) { return about + v3(cosf(deg * kDeg) * away, sinf(deg * kDeg) * away, up); };
+    Camera cam;
+    auto set = [&](V3 pos, V3 look, float fov) { cam.pos = pos; cam.pos.z = maxf(cam.pos.z, 3); cam.fov_y = fov * kDeg; cam.look_at(look); return cam; };
+    switch (f.cam) {
+    case FC_PAD: {  // low, beside the mount
+        const V3 pad = v3(w.mount_x, w.mount_y, w.mount_height);
+        return set(circle(pad, -62 + 6 * u, 150 + 12 * u, -8), v3(pad.x, pad.y, 62), 52);
+    }
+    case FC_FINS: {
+        const V3 hub = b.pos + rotate(b.q, v3(0, 0, c.sim.vehicle.fin_z));
+        return set(circle(hub, -80 + 22 * u, 23, 4.5f), hub - v3(0, 0, 2), 46);
+    }
+    case FC_ENGINES: {
+        const V3 base = b.pos + rotate(b.q, v3(0, 0, 4));
+        return set(circle(base, -50 + 25 * u, 46, -15), base - v3(0, 0, 3), 47);
+    }
+    case FC_ARMS: return set(circle(v3(w.catch_x, 0, w.rail_z), -58 + 26 * u, 112, 6), v3(w.catch_x - 4, 0, w.rail_z - 22), 48);
+    case FC_PAIR:  // both towers: one full, one waiting
+        return set(circle(between, -74 + 5 * u, 400 - 25 * u, 26), between + v3(0, 0, 105), 50);
+    case FC_SHIP_ARMS:  // past the ship to the booster on the other tower
+        return set(circle(one, -22 + 5 * u, 165, 138), one + v3(-30, 8, 100), 46);
+    case FC_AROUND:  // on from there: out, up and round over the sea until both stand side by side
+        return set(circle(one * (1 - 0.5f * e), -17 - 100 * e, 165 + 260 * e, 138 + 50 * e), one * (1 - 0.5f * e) + v3(-30 * (1 - e), 8 * (1 - e), 100 - 25 * e), 46 + 8 * e);
+    case FC_TOUR: return tour_camera(c, s, r, t);
+    default: return launch_camera(f.mode, c, s, t);
+    }
+}
+
+static int export_film(const LaunchView& o, const MissionRecording& rec, Renderer& ren) {
+    const std::vector<FilmShot> shots = film_shots(rec);
+    VideoWriter video;
+    std::string err = video.open(o.video, o.w, o.h, o.fps);
+    if (!err.empty()) return fail(err);
+    SteelMap steel;
+    Scene s;
+    std::vector<unsigned char> px;
+    float start = 0, chapter = 0;  // s of film
+    const char* title = nullptr;
+    int frames = 0;
+    for (size_t i = 0; i < shots.size(); ++i) {
+        const FilmShot& f = shots[i];
+        if (f.title) { title = f.title; chapter = start; }
+        std::printf("%6.2f s  T%+8.1f  %.1f s at %.1fx  %s\n", start, rec.shown(f.from), f.seconds, f.rate, f.title ? f.title : "");
+        const float end = start + f.seconds;
+        const bool last = i + 1 == shots.size(), closing = last || shots[i + 1].title;
+        for (float now; (now = (float)frames / o.fps) < end; ++frames) {
+            const float t = minf(f.from + (now - start) * f.rate, rec.end());
+            compose(rec, t, f.ship, s);
+            start_at_ship(s);
+            steel.seek(rec, t);
+            ren.draw(s.view, steel, film_camera(f, rec, s, t), now, o.w, o.h);
+            const float age = now - chapter, show = minf(ease(age, 0.3f, 0.8f), 1 - ease(age, 3.2f, 3.8f));
+            if (o.overlay && show > 0) {
+                const float big = 0.062f * o.h;
+                ren.title(0.05f * o.w, 0.84f * o.h, title, kWhite, big, show);
+                ren.title(0.05f * o.w, 0.84f * o.h + 1.1f * big, clock_text(rec.shown(t)), kAmber, 0.5f * big, show);
+            }
+            const float dark = maxf(f.title ? 1 - ease(now - start, 0, 0.25f) : 0.0f, closing ? ease(now, end - (last ? 1.5f : 0.25f), end) : 0.0f);
+            if (dark > 0) ren.bar(0, 0, (float)o.w, (float)o.h, v3(0, 0, 0), dark);
+            ren.flush_overlay();
+            ren.read_pixels(px);
+            if (!video.frame(px.data())) { video.close(); return fail("ffmpeg stopped early"); }
+        }
+        start = end;
+    }
+    err = video.close();
+    if (!err.empty()) return fail(err);
+    std::printf("%s: booster %s, ship %s, %.1f s\n", o.video, outcome_name(rec.landing), outcome_name(rec.ship_landing), start);
+    return 0;
+}
+
 static void run_window(const LaunchConfig& cfg, const LaunchView& o, std::vector<MissionRecording>& recs) {
     Window win;
     win.create(o.w, o.h, true);
@@ -850,5 +996,5 @@ int run_launch(const LaunchConfig& cfg, const LaunchView& o) {
         std::printf("%s: %s\n", o.shot, clock_text(rec.shown(t)).c_str());
         if (!o.video) return 0;
     }
-    return export_video(o, rec, ren);
+    return o.film && rec.parted ? export_film(o, rec, ren) : export_video(o, rec, ren);
 }

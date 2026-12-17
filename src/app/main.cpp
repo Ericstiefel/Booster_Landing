@@ -55,7 +55,7 @@ static void usage() {
         "  --size WxH --speed X --no-overlay\n"
         "Without a window:\n"
         "  --video out.mp4 [--fps N]  render the attempt to video\n"
-        "  --film out.mp4             the same as a short film: scenery, ignition, catch\n"
+        "  --film out.mp4             the same as a short film; with --launch, the best of the whole mission\n"
         "  --shot out.png --time S    render one image\n"
         "  --save-log out.rlog        save the recording\n"
         "  --play --video out.mp4 | --shot out.png  --time S --keys bot|\"2:ENTER 5-7:LEFT\"  play by itself for S seconds");
@@ -119,7 +119,7 @@ static Options parse(int argc, char** argv) {
         else if (a == "--save-log") o.log = v;
         else usage();
     }
-    if (o.launch && (o.play || o.cfg.scripted || o.film || o.replay || o.log || o.cfg.autopilot != 1)) usage();
+    if (o.launch && (o.play || o.cfg.scripted || o.replay || o.log || o.cfg.autopilot != 1)) usage();
     if (o.play ? o.cfg.scripted || o.film || o.replay || o.log : o.keys != nullptr) usage();
     if (o.pick < 0 || o.pick >= attempts(o.cfg) || o.w < 64 || o.h < 64 || o.fps < 1 || o.fps > 240 || !(o.speed > 0)) usage();
     return o;
@@ -324,7 +324,7 @@ int main(int argc, char** argv) {
         v.pick = o.pick; v.cam = o.cam; v.w = o.w; v.h = o.h; v.fps = o.fps;
         v.time = o.timed ? o.time : -c.stack.countdown;
         v.speed = o.speed; v.overlay = o.overlay; v.seed = o.seed;
-        v.shot = o.shot; v.video = o.video;
+        v.shot = o.shot; v.video = o.video; v.film = o.film;
         v.follow = o.follow;
         // The trained agent lands the booster; without its file, the hand-written pilot does.
         const std::string err = o.agent.load(o.agent_file.c_str());

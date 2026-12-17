@@ -435,6 +435,8 @@ struct HomeConfig {
     float belly_above  = 1000.0f;    // m; higher up it loses points for falling any way but belly first
     float fuel_budget  = 16000.0f;   // kg, about what the guidance needs
     float max_spin     = 45.0f * kDeg;  // rad/s; flipping takes 38 degrees a second
+    float steady_below = 110.0f;     // m above the rails; from here down, coming in rolled away from the
+    float unsteady     = 2.0f;       // arms costs points, up to this many, and turning or leaning half of it
 };
 constexpr int kShipEngines = 6;      // 0-2 in the centre, 3-5 the wide ones between them
 constexpr int kSats = 8;             // [R] as on Flights 10 and 11

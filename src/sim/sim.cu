@@ -195,7 +195,7 @@ void StartBank::keep(int flights, int capacity) {
 // tower, and taken over at any moment. Returns how many states it kept.
 static int fly_by_hand(LaunchConfig l, unsigned seed, float every, EnvState* frames, int capacity) {
     set_ship_player(l);
-    l.home.prop = kShipProp - 12000 * uniform01(seed, 8, 0);
+    l.home.prop = kShipProp + 4000 - 16000 * uniform01(seed, 8, 0);  // full tanks well within the range
     const Descent d(l);
     EnvState e = ship_start(l, (int)(seed >> 8), seed);
     ShipFeel feel = {};

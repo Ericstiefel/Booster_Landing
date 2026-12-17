@@ -540,6 +540,7 @@ void Ppo::restore(const Checkpoint& c) {
         std::exit(1);
     }
     p.iteration = c.iteration;
+    p.lr = 1e-5f;  // a finished agent is easily wrecked by the first steps, before Adam has its averages
     p.decisions = c.decisions;
     p.seen = c.seen;
     for (int k = 0; k < OBS_COUNT; ++k) {

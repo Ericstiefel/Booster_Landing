@@ -225,6 +225,16 @@ HD void step_ship_down(const Descent& d, EnvState& e, const ShipSticks& u, ShipF
     // Diving tail or nose first would be quicker, but it is the shield that has to meet the air.
     if (cg.z > h.belly_above) e.f.astray += clampf((0.8f - flow_in.x / maxf(speed, 1.0f)) / 0.2f, 0.0f, 1.0f) * dt;
     e.f.spun += clampf(length(e.omega) / r.max_spin - 1, 0.0f, 1.0f) * dt;
+    // Lined up early and still, not twisting into place at the last moment. Charged by the metre:
+    // by the second, the cheapest way would be to drop past the arms.
+    const V3 to_pins = e.pos + rotate(e.q, v3(0, 0, w.pin_z)) - d.target();
+    if (e.outcome == RUNNING && !e.touched && to_pins.z < h.steady_below && to_pins.z > 0) {
+        const float near_by = clampf(2 - 2 * to_pins.z / h.steady_below, 0.0f, 1.0f);  // in full over the second half
+        const float rolled = minf(2 * fabsf(rotate(e.q, v3(0, 1, 0)).x), 1.0f);        // 30 degrees
+        const float turning = minf(fabsf(e.omega.z) / (12 * kDeg), 1.0f);
+        const float leaning = clampf((acosf(clampf(rotate(e.q, v3(0, 0, 1)).z, -1, 1)) - 2 * kDeg) / (10 * kDeg), 0.0f, 1.0f);
+        e.f.spun += h.unsteady / r.spin * near_by * (rolled + 0.5f * turning + 0.5f * leaning) * maxf(-e.vel.z, 0.0f) * dt / (0.75f * h.steady_below);
+    }
 
     // ---- How it ended.
     if (e.outcome != RUNNING) return;

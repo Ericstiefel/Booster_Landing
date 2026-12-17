@@ -164,7 +164,7 @@ float band(float z, float lo, float hi) { return hi - lo < 0.1 ? 0.0 : smoothste
 float frost(vec4 tanks, float ang, float z) {
     float cold = max(band(z, tanks.x, tanks.y), 0.8 * band(z, tanks.z, tanks.w));
     float patchy = fbm(vec2(ang * 7.0, z * 0.22)) + 0.35 * (fbm(vec2(ang * 30.0, z * 1.3)) - 0.5);
-    return cold * smoothstep(0.16, 0.74, patchy);
+    return cold * smoothstep(0.34, 0.95, patchy);
 }
 // Nearest centre of a honeycomb with cells `size` across, and the distance to the cell's edge.
 vec3 honeycomb(vec2 p, float size) {
@@ -233,9 +233,9 @@ void main() {
             base *= mix(vec3(1.0), hue * 0.92, 0.75 * uTint);
         }
         float ice = frost(uSteel == 6 ? uFrostShip : uFrostBooster, ang, z);
-        base = mix(base, vec3(0.80, 0.83, 0.86), 0.85 * ice);
-        metal *= 1.0 - 0.9 * ice;
-        rough = mix(rough, 0.85, ice);
+        base = mix(base, vec3(0.80, 0.83, 0.86), 0.40 * ice);  // a dusting: the steel still shines through
+        metal *= 1.0 - 0.35 * ice;
+        rough = mix(rough, 0.55, ice);
     } else if (uSteel >= 4) {  // the booster's other metal: bare, scuffed and streaked, but never rusty
         vec3 f = abs(n);
         vec2 m = f.z > 0.7 ? q.xy : f.x > f.y ? q.yz : q.xz;

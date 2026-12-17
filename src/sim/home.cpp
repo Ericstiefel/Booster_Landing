@@ -301,7 +301,7 @@ static int agent_phase(const Descent& d, const EnvState& e, int was) {
     const V3 up = rotate(e.q, v3(0, 0, 1)), off = e.pos + up * d.k.world.pin_z - d.target();
     if (e.touched) return HP_HANG;
     int now = was;
-    if (now <= HP_BELLY && (up.z > 0.35f || burning(e) > 0)) now = HP_FLIP;
+    if (now <= HP_BELLY && (burning(e) > 0 || (up.z > 0.35f && off.z < 1200))) now = HP_FLIP;  // higher up it only rocks
     if (now == HP_FLIP && up.z > cosf(35 * kDeg)) now = HP_BURN;
     if (now == HP_BURN && off.z < d.c.home.gather + 8 && off.x * off.x + off.y * off.y < 64) now = HP_DOWN;
     return now;

@@ -9,9 +9,10 @@ third-party libraries.
 **No NVIDIA GPU needed to play:** the game and the trained agent both run on the CPU. Only training
 a new agent and running the tests need one.
 
-[![The booster coming down to the tower](media/preview.webp)](media/showcase.mp4)
+[![Liftoff, staging, and both halves of the rocket caught by their towers](media/preview.webp)](media/showcase.mp4)
 
-**Click it for the full film:** one minute, one catch by the agent on the realistic level.
+**Click it for the full film:** one mission in under two minutes. Liftoff, stage separation, the booster's catch, the
+Starlinks, and the ship caught on the tower next to it. The trained agents land both.
 
 ## Quick start
 
@@ -30,29 +31,20 @@ how well the agent flies. So far it has only been tested on an NVIDIA card. You 
 
 ### Get it and play
 
-**1. Get it, either way:**
-
-**Just download it.** Nothing to install or build:
-
-1. Get `RocketLanding-windows.zip` from the [latest release](../../releases/latest) and extract all of it.
-2. Double-click `play.bat` to fly it yourself, or `watch_agent.bat` to watch the agent.
-
-Windows may warn that the publisher is unknown, because the program is not signed: "More info",
-then "Run anyway".
-
-**Or clone the repo and build it.** Install Git, Visual Studio 2022 (with "Desktop development with
-C++") and CMake 3.24+, then run in PowerShell:
+**1. Download it.** Nothing to build or install: the finished game is in the repo. In a terminal
+(PowerShell), with [Git](https://git-scm.com/downloads):
 
 ```
 git clone https://github.com/Ericstiefel/Booster_Landing.git
 cd Booster_Landing
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64
-cmake --build build --config Release
+./play.bat
 ```
 
-With an NVIDIA GPU and CUDA 12.x this also builds the training program and the tests; without
-them, just the game and the viewer. The commands below work from this folder, and from the
-extracted download too.
+That opens the game. Without Git: press the green **Code** button at the top of this page, then
+**Download ZIP**, extract all of it, and double-click `play.bat`.
+
+Windows may warn that the publisher is unknown, because the program is not signed: "More info",
+then "Run anyway". To change the code, [build it yourself](#building-it-yourself).
 
 **2. Play it yourself**
 
@@ -83,13 +75,28 @@ autopilot, `1`-`8` change the camera and dragging the mouse looks around. [All t
 ./launch.bat --level realistic         with engine failures
 ```
 
+### Building it yourself
+
+Only needed to change the code or train. Install Visual Studio 2022 (with "Desktop development with C++")
+and CMake 3.24+, then in the same folder:
+
+```
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release
+```
+
+With an NVIDIA GPU and CUDA 12.x this also builds the training program and the tests; without
+them, just the game and the viewer. From then on `./play.bat` and the others start your own build
+instead of the `viewer.exe` that came with the repo.
+
 ## Results
 
 How often the booster is caught, and what each level asks for:
 
 | | Easy | Normal | Hard | Realistic |
 |---|---|---|---|---|
-| **Trained agent catches** | **100 %** | **100 %** | **98.3 %** | **99.9 %** |
+| **Trained agent catches** | **100 %** | **100 %** | **99.1 %** | **99.9 %** |
+| ... taking over from a person mid-flight | 99.5 % | 94.7 % | 93.9 % | 93.8 % |
 | Hand-written autopilot catches | 100 % | 99.9 % | 96.2 % | 93.5 % |
 | Start | the same every time | the same every time | random | random |
 | Height | 1 km | 2.5 km | 2.5-5 km | 15-18 km |
@@ -99,7 +106,7 @@ How often the booster is caught, and what each level asks for:
 | Engine failures | none | none | each engine has a 3-5 % chance of shutting off mid-burn | same as hard |
 | Way in | any | any | any | from the open Gulf side, or it loses points |
 | Agent's average flight | 12 s | 17 s | 22 s | 36 s |
-| Agent's average propellant use, of 75 t | 31 t | 47 t | 46 t | 44 t |
+| Agent's average propellant use, of 75 t | 31 t | 46 t | 46 t | 45 t |
 
 The agent flew 4096 new random attempts of each level, the autopilot 1000. A catch counts
 only if both pins land on the rails and the booster stays level, slow and upright there for
@@ -111,8 +118,9 @@ half a second. To measure the agent again (needs an NVIDIA GPU):
 
 **Why hard is harder for the agent than realistic:** it starts lower, so there is less time to line
 up. From 5 km or less, the agent often comes in low from the side or from behind, past the
-arms, and nearly all its misses hit them. In 12,000 hard attempts it missed 0.4 % when it stayed
-on the open side for the last 300 m, and 2.8 % when it did not. Realistic leaves about 20 s of
+arms, and nearly all its misses hit them. An earlier version of the agent
+showed why: in 12,000 hard attempts it missed 0.4 % when it stayed on the open side for the last
+300 m, and 2.8 % when it did not. Realistic leaves about 20 s of
 gliding to line up first, and its rule keeps the agent on the open side: it stayed there in
 all 12,000 attempts. Engine failures and wind make little difference on either level.
 
@@ -173,7 +181,7 @@ booster is lined up, and a higher start on easy.
 Videos and images without a window. Leave out `--agent` for the autopilot:
 
 ```
-./build/Release/viewer.exe --agent --level realistic --attempt 12 --film out.mp4    a short film, like the showcase
+./build/Release/viewer.exe --agent --level realistic --attempt 12 --film out.mp4    a short film of one landing
 ./build/Release/viewer.exe --agent --attempt 1 --video out.mp4                     the whole attempt with full telemetry
 ./build/Release/viewer.exe --agent --attempt 1 --time 13 --shot out.png            one image
 ./build/Release/viewer.exe --agent --attempt 1 --save-log out.rlog                 its state log
@@ -206,7 +214,7 @@ you are watching die on the way down. Press `X` again to mend them.
 |---|---|---|
 | Both, joined | the booster's computer | hand-written guidance, `src/sim/ascent.h` |
 | Booster, from the parting down to 16.5 km | return guidance | hand-written, `src/sim/mission.cpp` |
-| **Booster, from 16.5 km to the arms** | **the trained agent** | `policies/agent.policy`, not retrained for this |
+| **Booster, from 16.5 km to the arms** | **the trained agent** | `policies/agent.policy`, trained on landings alone |
 | Ship, up to orbit | the ship's computer | hand-written, `src/sim/mission.cpp` |
 | Ship, from 60 km down to 10 km | the ship's guidance | hand-written, `src/sim/home.cpp` |
 | **Ship, from 10 km to the arms** | **a second trained agent** | `policies/ship.policy`, [trained for it](#the-ships-agent) |
@@ -237,14 +245,14 @@ Real figures: [Flight 5](https://en.wikipedia.org/wiki/Starship_flight_test_5),
 [a DLR study](https://elib.dlr.de/214509/1/s12567-025-00625-8.pdf) of Flights 5 and 7. The guidance was tuned
 to match these, so they show that the model can fly the real profile, not that it predicts it.
 
-Of 400 new missions on each level, this many were caught. Hard and realistic are the same here, as the booster
+Of 1000 new missions on each level, this many were caught. Hard and realistic are the same here, as the booster
 always arrives from its own flight:
 
 | | easy | normal | hard, realistic (engines fail) |
 |---|---|---|---|
-| Booster | 400 | 400 | 385 |
-| Ship | 400 | 399 | 396 |
-| Both | 400 | 399 | 381 |
+| Booster | 1000 | 1000 | 986 |
+| Ship | 1000 | 999 | 990 |
+| Both | 1000 | 999 | 976 |
 
 - **Engines:** all 33. The inner 13 steer; the outer 20 are fixed. They light in groups while the
   clamps hold, and the clamps only let go if enough of them are running. Otherwise it shuts down on the pad.
@@ -285,6 +293,7 @@ step through 12 launches with different weather. Camera `4` looks at the pad, th
 
 ```
 ./build/Release/viewer.exe --launch --video out.mp4                                  the whole mission
+./build/Release/viewer.exe --launch --seed 376 --attempt 10 --film out.mp4           its best moments: the film above
 ./build/Release/viewer.exe --launch --time 1120 --cam catch --follow ship --shot out.png    one image, 1120 s after T-0
 ./build/Release/viewer.exe --launch --crash booster --video out.mp4                  a crash: booster or ship
 ./build/Release/viewer.exe --launch --ship-policy my.policy                          another agent for the ship
@@ -487,6 +496,7 @@ random moments on every level.
 | `src/render/` | Renderer, shaders, image loading, procedural models and the steel heat map |
 | `src/app/` | Viewer, the playable game and its sound, cameras, telemetry overlay and video export |
 | `packaging/` | The readme inside the download; `cmake --build build --config Release --target package` makes the zip |
+| `viewer.exe` | The finished game and viewer, so that it runs without building |
 | `assets/` | Ground photos, sky and surface textures, read by the viewer at run time |
 
 Frame: x east (Gulf), y north, z up, origin at the base of the tower. SI units.
