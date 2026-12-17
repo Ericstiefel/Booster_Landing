@@ -1,14 +1,27 @@
 #include "render/image.h"
+#include "render/gl.h"
 #include <windows.h>
 #include <wincodec.h>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
-static std::string path_of(const std::string& name) { return std::string(ASSET_DIR) + "/" + name; }
+std::string data_path(const std::string& name) {
+    static const std::string root = [] {
+        char exe[MAX_PATH] = "";
+        GetModuleFileNameA(nullptr, exe, MAX_PATH);
+        for (std::string dir = exe; dir.find_last_of("\\/") != std::string::npos;) {
+            dir.resize(dir.find_last_of("\\/"));
+            if (GetFileAttributesA((dir + "/assets/sky.hdr").c_str()) != INVALID_FILE_ATTRIBUTES) return dir + "/";
+        }
+        return std::string();
+    }();
+    return root + name;
+}
+
+static std::string path_of(const std::string& name) { return data_path("assets/" + name); }
 [[noreturn]] static void fail(const std::string& name) {
-    std::fprintf(stderr, "Error: could not read %s\n", path_of(name).c_str());
-    std::exit(1);
+    give_up("Could not read " + path_of(name) + "\n\nKeep the assets folder next to the program. From a download, extract the whole zip first.");
 }
 
 Image load_jpg(const std::string& name) {

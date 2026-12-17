@@ -56,7 +56,7 @@ void Window::create(int w, int h, bool visible) {
     auto create_ctx = reinterpret_cast<CreateCtx>(wglGetProcAddress("wglCreateContextAttribsARB"));
     const int attr[] = {0x2091, 4, 0x2092, 6, 0x9126, 1, 0};  // 4.6 core profile
     HGLRC ctx = create_ctx ? create_ctx(dc, nullptr, attr) : nullptr;
-    if (!ctx) { std::fprintf(stderr, "Could not create an OpenGL 4.6 context\n"); std::exit(1); }
+    if (!ctx) give_up("This needs graphics hardware and a driver with OpenGL 4.6.\n\nUpdating the graphics driver often helps.");
     wglMakeCurrent(dc, ctx);
     wglDeleteContext(tmp);
     load_gl();

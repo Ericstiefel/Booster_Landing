@@ -9,3 +9,7 @@ struct HdrImage { int w = 0, h = 0; std::vector<float> rgb; };
 
 Image load_jpg(const std::string& name);
 HdrImage load_hdr(const std::string& name);
+
+// Full path of a file that comes with the program: the folder that holds assets/ is the
+// one the program is in, or one above it.
+std::string data_path(const std::string& name);

@@ -1,8 +1,9 @@
 # Rocket Landing
 
 Catch a falling Super Heavy booster with the arms of the Starbase launch tower. Fly it yourself,
-or watch an AI agent that taught itself to do it. Raw C++ and CUDA: the physics and the training
-run on the GPU, and the 3D viewer uses Win32 and OpenGL 4.6 with no third-party libraries.
+or watch an AI agent that taught itself to do it. Raw C++ and CUDA: it trains on
+the GPU, thousands of boosters at once, and the 3D viewer uses Win32 and OpenGL 4.6 with no
+third-party libraries. Playing and watching need no NVIDIA card.
 
 [![The booster coming down to the tower](media/preview.webp)](media/showcase.mp4)
 
@@ -10,13 +11,31 @@ run on the GPU, and the 3D viewer uses Win32 and OpenGL 4.6 with no third-party 
 
 ## Quick start
 
-**1. Build it** (once). Needs Windows, an NVIDIA GPU, Visual Studio 2022, CUDA 12.x and CMake 3.24+.
-Run all commands here in PowerShell, from this folder:
+You need 64-bit Windows 10 or 11 and graphics with OpenGL 4.6: NVIDIA, AMD or recent Intel.
+
+**1. Get it, either way:**
+
+**Just download it.** Nothing to install or build:
+
+1. Get `RocketLanding-windows.zip` from the [latest release](../../releases/latest) and extract all of it.
+2. Double-click `play.bat` to fly it yourself, or `watch_agent.bat` to watch the agent.
+
+Windows may warn that the publisher is unknown, because the program is not signed: "More info",
+then "Run anyway".
+
+**Or clone the repo and build it.** Install Git, Visual Studio 2022 (with "Desktop development with
+C++") and CMake 3.24+, then run in PowerShell:
 
 ```
+git clone https://github.com/Ericstiefel/Booster_Landing.git
+cd Booster_Landing
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 cmake --build build --config Release
 ```
+
+With an NVIDIA GPU and CUDA 12.x this also builds the training program and the tests; without
+them, just the game and the viewer. The commands below work from this folder, and from the
+extracted download too.
 
 **2. Play it yourself**
 
@@ -58,7 +77,7 @@ How often the booster is caught, and what each level asks for:
 
 The agent flew 4096 new random attempts of each level, the autopilot 1000. A catch counts
 only if both pins land on the rails and the booster stays level, slow and upright there for
-half a second. To measure the agent again:
+half a second. To measure the agent again (needs an NVIDIA GPU):
 
 ```
 ./build/Release/train.exe --test policies/agent.policy
@@ -240,6 +259,8 @@ heating of the booster, damage from high g or aerodynamic load.
 
 ## Tests
 
+These need an NVIDIA GPU, and run from this folder.
+
 ```
 ./build/Release/test_physics.exe
 ./build/Release/test_catch.exe
@@ -247,6 +268,7 @@ heating of the booster, damage from high g or aerodynamic load.
 ./build/Release/test_player.exe
 ./build/Release/test_learn.exe
 ./build/Release/test_recording.exe
+./build/Release/test_fly.exe
 ```
 
 ## Layout
@@ -266,10 +288,12 @@ heating of the booster, damage from high g or aerodynamic load.
 | `src/learn/ppo.*` | PPO on the GPU: playing, the gradient, the updates |
 | `src/learn/train.cpp` | The training program |
 | `src/sim/scenarios.h` | Scripted flights that test the catch rules, no physics |
-| `src/sim/sim.cu` | Batched simulation on the GPU |
+| `src/sim/sim.cu` | Batched simulation on the GPU, for training |
+| `src/sim/fly.*` | A few attempts at once on the processor, for the viewer |
 | `src/sim/recording.*` | Recorded attempts: log files and interpolated playback |
 | `src/render/` | Renderer, shaders, image loading, procedural models and the steel heat map |
 | `src/app/` | Viewer, the playable game, cameras, telemetry overlay and video export |
+| `packaging/` | The readme inside the download; `cmake --build build --config Release --target package` makes the zip |
 | `assets/` | Ground photos, sky and surface textures, read by the viewer at run time |
 
 Frame: x east (Gulf), y north, z up, origin at the base of the tower. SI units.

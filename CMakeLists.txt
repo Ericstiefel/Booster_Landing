@@ -1,30 +1,39 @@
 cmake_minimum_required(VERSION 3.24)
-if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
-  set(CMAKE_CUDA_ARCHITECTURES native)  # build for the GPU in this machine
-endif()
 # Static runtime, to match the static CUDA runtime.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-project(RocketLanding LANGUAGES CXX CUDA)
+project(RocketLanding VERSION 1.0 LANGUAGES CXX)
+
+# CUDA is only for training and the tests. Without an NVIDIA card and the CUDA toolkit,
+# just the viewer is built, which is all it takes to play or to watch the agent.
+include(CheckLanguage)
+check_language(CUDA)
+find_program(NVIDIA_SMI nvidia-smi)
+if(CMAKE_CUDA_COMPILER AND (NVIDIA_SMI OR DEFINED CMAKE_CUDA_ARCHITECTURES))
+  set(HAVE_CUDA ON)
+else()
+  set(HAVE_CUDA OFF)
+endif()
+option(WITH_CUDA "Build the training program and the tests" ${HAVE_CUDA})
+if(WITH_CUDA)
+  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+    set(CMAKE_CUDA_ARCHITECTURES native)  # build for the GPU in this machine
+  endif()
+  enable_language(CUDA)
+else()
+  message(STATUS "Without CUDA: building the viewer only, not training or the tests")
+endif()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CUDA_STANDARD 17)
 set(CMAKE_CUDA_STANDARD_REQUIRED ON)
 
-# Simulation: CUDA only, no graphics dependency.
-add_library(sim STATIC src/sim/sim.cu src/sim/recording.cpp)
-target_include_directories(sim PUBLIC src)
-target_compile_definitions(sim PUBLIC _CRT_SECURE_NO_WARNINGS)
-
-# Learning: the network and PPO, on the GPU. cuBLAS, the matrix library that comes with
-# CUDA, does the multiplying. Flying a trained agent does not need it.
-find_package(CUDAToolkit REQUIRED)
-add_library(policy STATIC src/learn/policy.cpp)
-target_link_libraries(policy PUBLIC sim)
-add_library(learn STATIC src/learn/ppo.cu)
-target_link_libraries(learn PUBLIC policy CUDA::cublas)
-add_executable(train src/learn/train.cpp)
-target_link_libraries(train PRIVATE learn)
+# Flying on the processor, recordings, and the trained agent.
+find_package(Threads REQUIRED)
+add_library(policy STATIC src/learn/policy.cpp src/sim/recording.cpp src/sim/fly.cpp)
+target_include_directories(policy PUBLIC src)
+target_compile_definitions(policy PUBLIC _CRT_SECURE_NO_WARNINGS)
+target_link_libraries(policy PUBLIC Threads::Threads)
 
 # Viewer: raw Win32 + OpenGL 4.6, no third-party libraries.
 add_executable(viewer
@@ -43,9 +52,34 @@ add_executable(viewer
   src/render/image.cpp
   src/render/png.cpp)
 target_link_libraries(viewer PRIVATE policy opengl32 gdi32 user32 ole32 windowscodecs)
-target_compile_definitions(viewer PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN
-  ASSET_DIR="${CMAKE_SOURCE_DIR}/assets" AGENT_FILE="${CMAKE_SOURCE_DIR}/policies/agent.policy")
+target_compile_definitions(viewer PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_compile_options(viewer PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W3>)
+
+# The download: cmake --build build --config Release --target package
+install(TARGETS viewer RUNTIME DESTINATION .)
+install(DIRECTORY assets DESTINATION .)
+install(FILES policies/agent.policy DESTINATION policies)
+install(FILES play.bat watch_agent.bat DESTINATION .)
+install(FILES packaging/README.txt DESTINATION .)
+set(CPACK_GENERATOR ZIP)
+set(CPACK_PACKAGE_FILE_NAME RocketLanding-windows)
+include(CPack)
+
+if(NOT WITH_CUDA)
+  return()
+endif()
+
+# Simulation of many boosters at once, on the GPU.
+add_library(sim STATIC src/sim/sim.cu)
+target_link_libraries(sim PUBLIC policy)
+
+# Learning: the network and PPO, on the GPU. cuBLAS, the matrix library that comes with
+# CUDA, does the multiplying.
+find_package(CUDAToolkit REQUIRED)
+add_library(learn STATIC src/learn/ppo.cu)
+target_link_libraries(learn PUBLIC sim CUDA::cublas)
+add_executable(train src/learn/train.cpp)
+target_link_libraries(train PRIVATE learn)
 
 enable_testing()
 add_executable(test_player tests/test_player.cpp)
@@ -63,6 +97,9 @@ add_test(NAME physics COMMAND test_physics)
 add_executable(test_agent tests/test_agent.cpp)
 target_link_libraries(test_agent PRIVATE sim)
 add_test(NAME agent COMMAND test_agent)
+add_executable(test_fly tests/test_fly.cpp)
+target_link_libraries(test_fly PRIVATE sim policy)
+add_test(NAME fly COMMAND test_fly WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 add_executable(test_learn tests/test_learn.cpp)
 target_link_libraries(test_learn PRIVATE learn)
 add_test(NAME learn COMMAND test_learn)

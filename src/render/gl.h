@@ -6,6 +6,10 @@
 #include <windows.h>
 #include <GL/gl.h>
 #include <cstddef>
+#include <string>
+
+// Reports a problem where it will be seen, and quits.
+[[noreturn]] void give_up(const std::string& why);
 
 typedef char GLchar;
 typedef ptrdiff_t GLsizeiptr;

@@ -1,14 +1,15 @@
-// Viewer: flies a set of attempts on the GPU (or loads a saved recording), then
+// Viewer: flies a set of attempts (or loads a saved recording), then
 // plays them back, renders a video, or saves a screenshot. Or lets a person fly.
 #include "app/capture.h"
 #include "app/film.h"
 #include "app/game.h"
 #include "app/video.h"
 #include "app/view.h"
+#include "render/image.h"
 #include "render/window.h"
 #include "learn/policy.h"
 #include "sim/env.h"
-#include "sim/sim.h"
+#include "sim/fly.h"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -21,7 +22,7 @@ struct Options {
     unsigned seed = 1;
     SimConfig cfg;
     Checkpoint agent;                // the trained one, if there is any
-    const char* agent_file = AGENT_FILE;
+    std::string agent_file = data_path("policies/agent.policy");
     const char *shot = nullptr, *video = nullptr, *replay = nullptr, *log = nullptr;
     V3 pos = {150, -120, 60}, target = {20, 0, 70};
 };
@@ -110,24 +111,7 @@ static int fail(const std::string& msg) {
 
 // Every attempt, start to finish.
 static std::vector<Recording> simulate_all(const SimConfig& cfg, unsigned seed, const Checkpoint& agent) {
-    const int n = attempts(cfg);
-    BatchSim sim(n, cfg);
-    sim.reset(seed);
-    std::vector<int> envs;
-    for (int i = 0; i < n; ++i) envs.push_back(i);
-    sim.record(envs);
-    const int steps = (int)ceilf(cfg.max_time / cfg.dt) + 1;
-    if (cfg.autopilot != 3) sim.step(steps);
-    else for (int at = 0; at < steps; at += cfg.action_repeat) {
-        sim.observe();
-        std::vector<Action> acts;
-        for (const Obs& o : sim.read_observations()) acts.push_back(agent.act(o));
-        sim.set_actions(acts);
-        sim.step(cfg.action_repeat);
-    }
-    std::vector<Recording> out;
-    for (int i = 0; i < n; ++i) out.push_back(sim.recording(i));
-    return out;
+    return fly_attempts(cfg, attempts(cfg), seed, [&](const Obs& o) { return agent.act(o); });
 }
 
 static int export_video(const Options& o, const Recording& rec, Renderer& ren, const Camera& free_cam) {
@@ -289,7 +273,7 @@ int main(int argc, char** argv) {
     if (o.cam < 0) o.cam = o.shot ? CAM_TOWER : CAM_AUTO;
 
     if (!o.replay) {
-        std::string err = o.agent.load(o.agent_file);
+        std::string err = o.agent.load(o.agent_file.c_str());
         if (!err.empty() && o.cfg.autopilot == 3) return fail(err);
     }
 
