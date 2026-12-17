@@ -3,7 +3,10 @@
 Catch a falling Super Heavy booster with the arms of the Starbase launch tower. Fly it yourself,
 or watch an AI agent that taught itself to do it. Raw C++ and CUDA: it trains on
 the GPU, thousands of boosters at once, and the 3D viewer uses Win32 and OpenGL 4.6 with no
-third-party libraries. Playing and watching need no NVIDIA card.
+third-party libraries.
+
+**No NVIDIA GPU needed to play:** the game and the trained agent both run on the CPU. Only training
+a new agent and running the tests need one.
 
 [![The booster coming down to the tower](media/preview.webp)](media/showcase.mp4)
 
@@ -11,7 +14,20 @@ third-party libraries. Playing and watching need no NVIDIA card.
 
 ## Quick start
 
-You need 64-bit Windows 10 or 11 and graphics with OpenGL 4.6: NVIDIA, AMD or recent Intel.
+### Do I need a GPU?
+
+| | What it runs on |
+|---|---|
+| Playing the game | CPU |
+| Watching the trained agent | CPU |
+| Drawing the 3D picture | any graphics with OpenGL 4.6, including those built into recent Intel and AMD processors |
+| Training a new agent, and the tests | NVIDIA GPU with CUDA |
+
+A faster graphics card, NVIDIA or not, makes the picture smoother; it does not change the physics or
+how well the agent flies. So far it has only been tested on an NVIDIA card. You also need 64-bit Windows
+10 or 11.
+
+### Get it and play
 
 **1. Get it, either way:**
 
