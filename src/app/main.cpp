@@ -3,6 +3,7 @@
 #include "app/capture.h"
 #include "app/film.h"
 #include "app/game.h"
+#include "app/launch.h"
 #include "app/video.h"
 #include "app/view.h"
 #include "render/image.h"
@@ -18,19 +19,23 @@
 struct Options {
     int pick = 0, cam = -1, w = 1600, h = 900, fps = 60;
     float time = 0, speed = 1;
-    bool overlay = true, play = false, film = false;
+    bool overlay = true, play = false, film = false, launch = false;
+    bool timed = false;  // --time was given
+    int follow = FOLLOW_AUTO, crash = 0;
     unsigned seed = 1;
     SimConfig cfg;
     Checkpoint agent;                // the trained one, if there is any
     std::string agent_file = data_path("policies/agent.policy");
-    const char *shot = nullptr, *video = nullptr, *replay = nullptr, *log = nullptr;
+    std::string ship_file = data_path("policies/ship.policy");
+    const char *shot = nullptr, *video = nullptr, *replay = nullptr, *log = nullptr, *keys = nullptr;
     V3 pos = {150, -120, 60}, target = {20, 0, 70};
 };
 
 static void usage() {
     std::puts(
         "viewer [options]             play attempts in a window\n"
-        "  --play                     fly it yourself (starts on easy)\n"
+        "  --play                     the game: catch the booster and the ship yourself (starts on easy)\n"
+        "  --launch                   launch the whole rocket instead, booster and ship; --time is then s from T-0\n"
         "  --attempt N                attempt to start with (1-12)\n"
         "  --seed N                   different weather\n"
         "  --level NAME               easy, normal, hard or realistic: start, wind and engine failures together (default normal)\n"
@@ -39,17 +44,21 @@ static void usage() {
         "  --spawn x,y,z --spawn-vel x,y,z\n"
         "  --agent                    flown by the trained agent instead of the reference pilot\n"
         "  --policy file.policy       same, with another one than policies/agent.policy\n"
+        "  --ship-policy file.policy  in a launch, lands the ship (default policies/ship.policy)\n"
         "  --no-control               leave the engines and fins alone\n"
         "  --scenario 1-13            scripted flights that test the catch rules\n"
         "  --replay file.rlog         play a saved recording instead\n"
-        "  --cam tower|chase|onboard|catch|free|auto|ground|orbit\n"
+        "  --cam tower|chase|onboard|catch|free|auto|ground|orbit (in a launch, catch looks at the pad)\n"
+        "  --follow booster|ship      whom to watch once they have parted in a launch\n"
+        "  --crash booster|ship       in a launch, its engines die on the way down\n"
         "  --pos x,y,z --target x,y,z free camera placement\n"
         "  --size WxH --speed X --no-overlay\n"
         "Without a window:\n"
         "  --video out.mp4 [--fps N]  render the attempt to video\n"
         "  --film out.mp4             the same as a short film: scenery, ignition, catch\n"
         "  --shot out.png --time S    render one image\n"
-        "  --save-log out.rlog        save the recording");
+        "  --save-log out.rlog        save the recording\n"
+        "  --play --video out.mp4 | --shot out.png  --time S --keys bot|\"2:ENTER 5-7:LEFT\"  play by itself for S seconds");
     std::exit(1);
 }
 
@@ -72,6 +81,7 @@ static Options parse(int argc, char** argv) {
         std::string a = argv[i];
         if (a == "--no-overlay") { o.overlay = false; continue; }
         if (a == "--play") continue;
+        if (a == "--launch") { o.launch = true; continue; }
         if (a == "--agent") { o.cfg.autopilot = 3; continue; }
         if (a == "--no-control") { o.cfg.autopilot = 0; continue; }
         if (++i >= argc) usage();
@@ -81,6 +91,7 @@ static Options parse(int argc, char** argv) {
         else if (a == "--seed") o.seed = (unsigned)std::atoi(v);
         else if (a == "--level") continue;
         else if (a == "--policy") { o.agent_file = v; o.cfg.autopilot = 3; }
+        else if (a == "--ship-policy") o.ship_file = v;
         else if (a == "--wind") o.cfg.wind.max_mph = (float)std::atof(v);
         else if (a == "--engine-fail") o.cfg.vehicle.fail_min = o.cfg.vehicle.fail_max = (float)std::atof(v);
         else if (a == "--spawn") { vec(v, o.cfg.spawn.pos); o.cfg.spawn.area = 0; }
@@ -88,18 +99,28 @@ static Options parse(int argc, char** argv) {
         else if (a == "--cam") { o.cam = camera_from_name(v); if (o.cam < 0) usage(); }
         else if (a == "--size") { if (std::sscanf(v, "%dx%d", &o.w, &o.h) != 2) usage(); }
         else if (a == "--fps") o.fps = std::atoi(v);
-        else if (a == "--time") o.time = (float)std::atof(v);
+        else if (a == "--time") { o.time = (float)std::atof(v); o.timed = true; }
         else if (a == "--speed") o.speed = (float)std::atof(v);
+        else if (a == "--follow") {
+            o.follow = !std::strcmp(v, "ship") ? FOLLOW_SHIP : !std::strcmp(v, "booster") ? FOLLOW_BOOSTER : FOLLOW_AUTO;
+            if (o.follow == FOLLOW_AUTO) usage();
+        }
+        else if (a == "--crash") {
+            o.crash = !std::strcmp(v, "booster") ? 1 : !std::strcmp(v, "ship") ? 2 : 0;
+            if (!o.crash) usage();
+        }
         else if (a == "--pos") vec(v, o.pos);
         else if (a == "--target") vec(v, o.target);
         else if (a == "--shot") o.shot = v;
         else if (a == "--video") o.video = v;
         else if (a == "--film") { o.video = v; o.film = true; }
         else if (a == "--replay") o.replay = v;
+        else if (a == "--keys") o.keys = v;
         else if (a == "--save-log") o.log = v;
         else usage();
     }
-    if (o.play && (o.cfg.scripted || o.shot || o.video || o.replay || o.log)) usage();
+    if (o.launch && (o.play || o.cfg.scripted || o.film || o.replay || o.log || o.cfg.autopilot != 1)) usage();
+    if (o.play ? o.cfg.scripted || o.film || o.replay || o.log : o.keys != nullptr) usage();
     if (o.pick < 0 || o.pick >= attempts(o.cfg) || o.w < 64 || o.h < 64 || o.fps < 1 || o.fps > 240 || !(o.speed > 0)) usage();
     return o;
 }
@@ -114,13 +135,21 @@ static std::vector<Recording> simulate_all(const SimConfig& cfg, unsigned seed, 
     return fly_attempts(cfg, attempts(cfg), seed, [&](const Obs& o) { return agent.act(o); });
 }
 
+// A crash goes off with a bang, which takes a while to burn out. Scripted flights only test the rules.
+static float aftermath(const Recording& rec) {
+    const int o = rec.frames.back().outcome;
+    return !rec.cfg.scripted && is_crash(o) ? 12.0f : 0.0f;
+}
+static float wrecked(const Recording& rec, float t) { return aftermath(rec) > 0 && t >= rec.duration() ? t - rec.duration() : -1; }
+static Camera thrown(const Camera& c, const EnvState& e, float since) { return since < 0 ? c : stand_back(c, e.pos + v3(0, 0, 10), since, 1); }
+
 static int export_video(const Options& o, const Recording& rec, Renderer& ren, const Camera& free_cam) {
     VideoWriter video;
     std::string err = video.open(o.video, o.w, o.h, o.fps);
     if (!err.empty()) return fail(err);
     const float tail = 2.0f;  // linger on the result
     const Film film(rec);
-    const int frames = (int)ceilf((o.film ? film.length() : rec.duration() / o.speed + tail) * o.fps);
+    const int frames = (int)ceilf((o.film ? film.length() : (rec.duration() + aftermath(rec)) / o.speed + tail) * o.fps);
     Director director;
     SteelMap steel;
     std::vector<unsigned char> px;
@@ -147,7 +176,8 @@ static int export_video(const Options& o, const Recording& rec, Renderer& ren, c
         hud.speed = o.speed;
         hud.cam = o.cam == CAM_AUTO ? director.pick(rec.cfg.world, e, (float)i / o.fps) : o.cam;
         steel.seek(rec, t);
-        ren.draw(e, steel, hud.cam == CAM_FREE ? free_cam : scene_camera(hud.cam, rec.cfg.world, e), t, o.w, o.h);
+        const float since = wrecked(rec, t);
+        ren.draw(e, steel, hud.cam == CAM_FREE ? free_cam : thrown(scene_camera(hud.cam, rec.cfg.world, e), e, since), t, o.w, o.h, since);
         if (o.overlay) { draw_hud(ren, rec.cfg, e, hud, o.w, o.h); ren.flush_overlay(); }
         ren.read_pixels(px);
         if (!video.frame(px.data())) { video.close(); return fail("ffmpeg stopped early"); }
@@ -212,7 +242,8 @@ static bool run_window(const Options& o, std::vector<Recording>& recs, Window& w
         float scrub = (win.down[VK_RIGHT] ? 5.0f : 0.0f) - (win.down[VK_LEFT] ? 5.0f : 0.0f);
         if (scrub != 0) { t += scrub * dt; director = Director(); }
         else if (!paused) t += dt * speed;
-        t = clampf(t, 0, rec.duration());
+        t = clampf(t, 0, rec.duration() + aftermath(rec));
+        const float since = wrecked(rec, t);
         EnvState e = rec.sample(t);
 
         int shown = cam == CAM_AUTO ? director.pick(world, e, t) : cam;
@@ -247,7 +278,7 @@ static bool run_window(const Options& o, std::vector<Recording>& recs, Window& w
         if (win.width < 8 || win.height < 8) { Sleep(20); continue; }  // minimised
         if (win.pressed[VK_F3]) { notice = start_capture(rec); notice_left = 5; std::puts(notice.c_str()); }
         steel.seek(rec, t);
-        ren.draw(e, steel, cam == CAM_FREE ? free_cam : cam == CAM_ORBIT ? orbit.view(world, e) : scene_camera(shown, world, e), t, win.width, win.height);
+        ren.draw(e, steel, cam == CAM_FREE ? free_cam : thrown(cam == CAM_ORBIT ? orbit.view(world, e) : scene_camera(shown, world, e), e, since), t, win.width, win.height, since);
         if (o.overlay) {
             HudInfo hud;
             hud.cam = shown; hud.speed = speed; hud.paused = paused;
@@ -268,9 +299,45 @@ static bool run_window(const Options& o, std::vector<Recording>& recs, Window& w
     return false;
 }
 
+static int play(Options& o) {
+    static Checkpoint ship;
+    const std::string err = o.agent.load(o.agent_file.c_str()), ship_err = ship.load(o.ship_file.c_str());
+    for (const std::string& e : {err, ship_err}) if (!e.empty()) std::fprintf(stderr, "No trained agent to hand over to: %s\n", e.c_str());
+    GameOptions g;
+    g.level = o.cfg.level; g.w = o.w; g.h = o.h; g.fps = o.fps; g.seed = o.seed;
+    g.booster = err.empty() ? &o.agent : nullptr;
+    g.ship = ship_err.empty() ? &ship : nullptr;
+    g.keys = o.keys; g.video = o.video; g.shot = o.shot;
+    if (o.timed) g.seconds = o.time;
+    return play_game(g);
+}
+
 int main(int argc, char** argv) {
     Options o = parse(argc, argv);
+    if (o.play) return play(o);
     if (o.cam < 0) o.cam = o.shot ? CAM_TOWER : CAM_AUTO;
+    if (o.launch) {
+        LaunchConfig c;
+        c.sim = o.cfg;
+        c.sabotage = o.crash;
+        LaunchView v;
+        v.pick = o.pick; v.cam = o.cam; v.w = o.w; v.h = o.h; v.fps = o.fps;
+        v.time = o.timed ? o.time : -c.stack.countdown;
+        v.speed = o.speed; v.overlay = o.overlay; v.seed = o.seed;
+        v.shot = o.shot; v.video = o.video;
+        v.follow = o.follow;
+        // The trained agent lands the booster; without its file, the hand-written pilot does.
+        const std::string err = o.agent.load(o.agent_file.c_str());
+        if (err.empty()) v.lander = [&](const Obs& seen) { return o.agent.act(seen); };
+        else std::fprintf(stderr, "No trained agent (%s): the hand-written pilot lands the booster\n", err.c_str());
+        static Checkpoint ship;
+        const std::string ship_err = ship.load(o.ship_file.c_str());
+        if (ship_err.empty()) v.ship_lander = [&](const Obs& seen) { return ship.act(seen); };
+        else std::fprintf(stderr, "No trained agent for the ship (%s): its guidance lands it\n", ship_err.c_str());
+        v.free_cam.pos = o.pos;
+        v.free_cam.look_at(o.target);
+        return run_launch(c, v);
+    }
 
     if (!o.replay) {
         std::string err = o.agent.load(o.agent_file.c_str());
@@ -278,9 +345,7 @@ int main(int argc, char** argv) {
     }
 
     std::vector<Recording> recs;
-    if (o.play) {
-        // Nothing to prepare: the game simulates as it goes.
-    } else if (o.replay) {
+    if (o.replay) {
         recs.resize(1);
         std::string err = recs[0].load(o.replay);
         if (!err.empty()) return fail(err);
@@ -295,19 +360,9 @@ int main(int argc, char** argv) {
         Camera free_cam;
         free_cam.pos = o.pos;
         free_cam.look_at(o.target);
-        const SimConfig watched = o.cfg;
-        for (bool play = o.play;; play = !play) {
-            if (play) {
-                if (!run_game(o.cfg, o.seed, win, ren)) return 0;
-                SimConfig c = watched;  // without the allowances for a person
-                if (c.level != o.cfg.level) set_level(c, o.cfg.level);
-                o.cfg = c;
-                recs = simulate_all(o.cfg, o.seed, o.agent);
-            } else {
-                if (!run_window(o, recs, win, ren, free_cam)) return 0;
-                o.cfg = recs[0].cfg;  // the level may have changed
-            }
-        }
+        if (!run_window(o, recs, win, ren, free_cam)) return 0;
+        DestroyWindow(win.hwnd);  // the game opens its own
+        return play(o);
     }
     const Recording& rec = recs[o.replay ? 0 : o.pick];
     if (o.log) {
@@ -327,11 +382,12 @@ int main(int argc, char** argv) {
 
     if (o.shot) {
         EnvState e = rec.sample(o.time);
+        const float since = wrecked(rec, o.time);
         HudInfo hud;
         hud.cam = o.cam == CAM_AUTO ? Director().pick(rec.cfg.world, e, 0) : o.cam;
         SteelMap steel;
         steel.seek(rec, o.time);
-        ren.draw(e, steel, hud.cam == CAM_FREE ? free_cam : scene_camera(hud.cam, rec.cfg.world, e), o.time, o.w, o.h);
+        ren.draw(e, steel, hud.cam == CAM_FREE ? free_cam : thrown(scene_camera(hud.cam, rec.cfg.world, e), e, since), o.time, o.w, o.h, since);
         if (o.overlay) { draw_hud(ren, rec.cfg, e, hud, o.w, o.h); ren.flush_overlay(); }
         if (!ren.save_png(o.shot)) return fail(std::string("could not write ") + o.shot);
         std::printf("%s: %s at t=%.2f s\n", o.shot, outcome_name(e.outcome), e.step * rec.cfg.dt);

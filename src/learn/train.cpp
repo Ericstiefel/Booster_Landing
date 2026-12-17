@@ -12,22 +12,28 @@ static void on_signal(int) { stop_now = 1; }
 
 static void usage() {
     std::puts(
+#ifdef SHIP_AGENT
+        "Trains the ship's agent. Its default file is policies/ship.policy, and realistic is the same as hard.\n"
+#endif
         "train [options]            learn until stopped with Ctrl+C; progress is kept\n"
         "  --out file.policy        where to save (default policies/agent.policy)\n"
         "  --minutes M              stop by itself\n"
         "  --resume file.policy     carry on from a saved agent\n"
         "  --level NAME             easy, normal, hard or realistic only (default: all mixed)\n"
-        "  --envs N                 boosters flying at once (default 16384)\n"
+        "  --envs N                 vehicles flying at once (default 16384)\n"
         "  --seed N\n"
         "train --test file.policy   fly 4096 attempts of each level and count the catches");
     std::exit(1);
 }
 
+constexpr int kExams = 2 * kCraftLevels;  // the second half begins with taking over from a person
 static std::vector<Exam> examine_all(Ppo& ppo, int attempts, unsigned seed) {
     std::vector<Exam> out;
-    for (int l = 0; l < LEVEL_COUNT; ++l) {
-        out.push_back(examine(ppo, l, attempts, seed));
+    for (int k = 0; k < kExams; ++k) {
+        const int l = k % kCraftLevels;
+        out.push_back(examine(ppo, l, attempts, seed, k >= kCraftLevels));
         const Exam& x = out.back();
+        if (k == kCraftLevels) std::puts("    taking over from a person:");
         std::printf("    %-9s caught %5.1f%%  score %6.2f  fuel %4.1f t  touchdown %.2f m/s", level_name(l), 100 * x.caught(), x.score, x.fuel, x.touchdown);
         for (int o = CAUGHT + 1; o < OUTCOME_COUNT; ++o)
             if (x.ended[o]) std::printf(" | %s %.1f%%", outcome_name(o), 100.0f * x.ended[o] / x.attempts);
@@ -37,12 +43,16 @@ static std::vector<Exam> examine_all(Ppo& ppo, int attempts, unsigned seed) {
 }
 
 int main(int argc, char** argv) {
-    const char *out = "policies/agent.policy", *resume = nullptr, *test = nullptr;
+    const char *out = kCraftPolicy, *resume = nullptr, *test = nullptr;
     double minutes = 0;
     int envs = 16384;
     unsigned seed = 1;
+#ifdef SHIP_AGENT
+    std::vector<int> levels = {LEVEL_EASY, LEVEL_NORMAL, LEVEL_HARD, LEVEL_HARD};
+#else
     std::vector<int> levels = {LEVEL_EASY, LEVEL_NORMAL, LEVEL_HARD, LEVEL_HARD,  // half of the practice on realistic
                                LEVEL_REALISTIC, LEVEL_REALISTIC, LEVEL_REALISTIC, LEVEL_REALISTIC};
+#endif
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (++i >= argc) usage();
@@ -63,7 +73,8 @@ int main(int argc, char** argv) {
     if (envs < 1024 || envs > 1 << 18) usage();
     std::setvbuf(stdout, nullptr, _IONBF, 0);
 
-    SimConfig cfg;
+    SimConfig cfg = craft_config();
+    craft_level(cfg, LEVEL_NORMAL);
     cfg.autopilot = 0;
     PpoConfig pc;
     Checkpoint from;
@@ -85,12 +96,17 @@ int main(int argc, char** argv) {
     // Attempts begin in the last seconds before a catch, then further and further back
     // as the agent gets good at what it already knows.
     StartBank bank;
-    const int flights = 12288 / (int)levels.size();
+#ifdef SHIP_AGENT
+    const int flights = 8192 / (int)levels.size(), renew = 500;  // flown on the processor, which takes a while
+    const float all = 140.0f;  // s; longer than the guidance's flights
+#else
+    const int flights = 12288 / (int)levels.size(), renew = 50;
     const float all = 60.0f;  // s; longer than the reference pilot's flights
+#endif
     float span = 2.0f, whole = 0.0f;
     if (resume) { span = from.span; whole = from.whole; }
     auto refill = [&](unsigned s) {
-        bank.fill(cfg, levels, flights, s);
+        bank.fill(cfg, levels, flights, s, 0.5f);
         bank.view.span = span;
         bank.view.whole = whole;
     };
@@ -104,7 +120,7 @@ int main(int argc, char** argv) {
     FILE* log = std::fopen(log_path.c_str(), resume ? "a" : "w");
     if (!log) { std::fprintf(stderr, "Error: could not write %s\n", log_path.c_str()); return 1; }
     if (!resume) std::fprintf(log, "minutes,decisions,caught,reward,seconds,span,whole,kl,explained,spread,entropy,lr,easy,normal,hard,realistic,easy_score,normal_score,hard_score,realistic_score\n");
-    std::printf("%d boosters, %d inputs, %d actions. Ctrl+C stops and saves.\n", envs, OBS_COUNT, ACT_COUNT);
+    std::printf("%d %s, %d inputs, %d actions. Ctrl+C stops and saves.\n", envs, kCraftName, OBS_COUNT, ACT_COUNT);
     std::signal(SIGINT, on_signal);
 
     auto keep = [&](const char* path) {
@@ -120,7 +136,7 @@ int main(int argc, char** argv) {
     if (resume) {
         std::puts("Carrying on from:");
         best = 0;
-        for (const Exam& x : examine_all(ppo, 1024, 777)) best += x.score / LEVEL_COUNT;
+        for (const Exam& x : examine_all(ppo, 1024, 777)) best += x.score / kExams;
     }
     double decisions = from.decisions;
     int flown_whole = whole >= 0.6f ? 1000 : 0;  // rounds since the starts stopped moving
@@ -146,13 +162,16 @@ int main(int argc, char** argv) {
         if (it % 50 == 0) {
             auto x = examine_all(ppo, 1024, 777);
             float mean = 0;
-            for (const Exam& e : x) mean += e.score / LEVEL_COUNT;
+            for (const Exam& e : x) mean += e.score / kExams;
+            x.resize(kCraftLevels);  // the log has the usual starts only
             for (const Exam& e : x) std::fprintf(log, ",%.4f", e.caught());
             for (const Exam& e : x) std::fprintf(log, ",%.3f", e.score);
             keep(latest.c_str());
             if (mean > best) { best = mean; keep(out); }
-            refill(hash_u(seed, it, 31));  // new weather and places
-            sim.set_starts(bank);
+            if (it % renew == 0) {
+                refill(hash_u(seed, it, 31));  // new weather and places
+                sim.set_starts(bank);
+            }
         }
         std::fputs("\n", log);
         std::fflush(log);

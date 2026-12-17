@@ -11,7 +11,7 @@ struct BatchStats {
     long long attempts() const { long long n = 0; for (long long k : ended) n += k; return n; }
 };
 
-// Moments from flights of the reference pilot, kept on the GPU as places for attempts
+// Moments from flights of the reference pilot (for the ship, of its guidance), kept on the GPU as places for attempts
 // to begin. Only the situation is taken over, nothing about what the pilot did next.
 class StartBank {
 public:
@@ -19,8 +19,9 @@ public:
     ~StartBank();
     StartBank(const StartBank&) = delete;
     StartBank& operator=(const StartBank&) = delete;
-    // Flies `flights` of each listed level and keeps the state every half second.
-    void fill(const SimConfig& cfg, const std::vector<int>& levels, int flights, unsigned seed);
+    // Flies `flights` of each listed level and keeps the state every half second. by_hand: the
+    // share of the flights that a person made a mess of, so that the agent can take over from one.
+    void fill(const SimConfig& cfg, const std::vector<int>& levels, int flights, unsigned seed, float by_hand = 0);
 
     struct View {
         const EnvState* frames = nullptr;  // device, [flight * capacity + frame]
@@ -33,6 +34,7 @@ public:
     static constexpr int kEvery = 50;  // steps between frames
 
 private:
+    void keep(int flights, int capacity);  // makes room
     EnvState* frames_ = nullptr;
     int* last_ = nullptr;
 };

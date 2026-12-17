@@ -32,6 +32,11 @@ typedef ptrdiff_t GLsizeiptr;
  X(void, glUniform1fv, (GLint, GLsizei, const GLfloat*)) \
  X(void, glUniform2f, (GLint, GLfloat, GLfloat)) \
  X(void, glUniform3f, (GLint, GLfloat, GLfloat, GLfloat)) \
+ X(void, glUniform4f, (GLint, GLfloat, GLfloat, GLfloat, GLfloat)) \
+ X(void, glUniform3fv, (GLint, GLsizei, const GLfloat*)) \
+    X(void, glUniform2fv, (GLint, GLsizei, const GLfloat*)) \
+    X(void, glUniform4fv, (GLint, GLsizei, const GLfloat*)) \
+ X(void, glUniformMatrix3fv, (GLint, GLsizei, GLboolean, const GLfloat*)) \
  X(void, glUniformMatrix4fv, (GLint, GLsizei, GLboolean, const GLfloat*)) \
  X(void, glGenVertexArrays, (GLsizei, GLuint*)) \
  X(void, glBindVertexArray, (GLuint)) \

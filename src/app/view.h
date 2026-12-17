@@ -9,7 +9,7 @@ int camera_from_name(const char* name);  // -1 if unknown
 // Follows the booster from any side: drag to swing around it, wheel to zoom.
 struct Orbit {
     float yaw = 0, pitch = -0.35f, dist = 170;  // direction of view, rad; metres
-    Camera view(const WorldConfig& w, const EnvState& e) const;
+    Camera view(const WorldConfig& w, const EnvState& e, float ground = 0) const;  // ground: its height
     void face_tower(const WorldConfig& w, const EnvState& e);  // from behind the booster
     void take_over(const Camera& c, const WorldConfig& w, const EnvState& e);  // carry on from another view
     void drag(float dx, float dy, float wheel);  // pixels, wheel notches
@@ -17,6 +17,9 @@ struct Orbit {
 
 // Fixed-rule camera for every mode except free and auto. Orbit looks toward the tower.
 Camera scene_camera(int mode, const WorldConfig& w, const EnvState& e);
+
+// A camera that gets thrown back by an explosion, until all of it is in the picture.
+Camera stand_back(Camera c, V3 at, float age, float size);
 
 // Cuts between cameras as the booster comes in: ground, then tower, then catch.
 class Director {

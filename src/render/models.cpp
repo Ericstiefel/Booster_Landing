@@ -82,9 +82,26 @@ static void build_tower(MeshBuilder& b, const WorldConfig& w) {
     b.box(v3(1.5f, 0, H + 3.2f), v3(2.6f, 2.2f, 1.3f), kTruss);
     for (float s : {-0.9f, 0.9f}) b.tube(v3(h + 0.4f, s - 0.3f, H + 2.6f), v3(h + 0.4f, s + 0.3f, H + 2.6f), 1.1f, 1.1f, 28, true, kDark);
     for (int i = 0; i < 4; ++i) railing(b, c[i] + v3(0, 0, H + 2), c[(i + 1) % 4] + v3(0, 0, H + 2));
-    // Ship quick-disconnect arm, swung away from the catch area.
-    b.beam(v3(-h, h, 86), v3(-h - 4, h + 15, 86), 1.6f, kTruss);
-    b.beam(v3(-h, h, 91), v3(-h - 4, h + 15, 87), 0.6f, kTruss);
+}
+
+// Arm that holds the ship's propellant and power lines, and swings away at liftoff.
+// Origin at its hinge on the tower, level with the walkway, along +x.
+void build_line_arm(MeshBuilder& b, float L) {
+    const int bays = 5;
+    for (float s : {-1.0f, 1.0f}) {
+        for (float z : {0.0f, 2.2f}) b.beam(v3(0, 1.1f * s, z), v3(L - 0.8f, 1.1f * s, z), 0.32f, kTruss);
+        for (int i = 0; i < bays; ++i) {
+            const float a = (L - 0.8f) * i / bays, c = (L - 0.8f) * (i + 1) / bays;
+            b.beam(v3(a, 1.1f * s, i % 2 ? 2.2f : 0.0f), v3(c, 1.1f * s, i % 2 ? 0.0f : 2.2f), 0.2f, kTruss);
+            b.beam(v3(c, 1.1f * s, 0), v3(c, 1.1f * s, 2.2f), 0.2f, kTruss);
+            b.beam(v3(a, -1.1f * s, 0), v3(c, 1.1f * s, 0), 0.14f, kTruss);
+        }
+        b.tube(v3(0, 1.0f * s, -5), v3(0, 1.0f * s, 4), 0.35f, 0.35f, 16, true, kDark);
+    }
+    b.box(v3(0.5f * L - 0.4f, 0, 0.18f), v3(0.5f * L - 0.4f, 0.9f, 0.04f), kDark);
+    b.beam(v3(0, 0, 7), v3(0.7f * L, 0, 2.2f), 0.25f, kTruss);
+    for (float y : {-0.5f, 0.0f, 0.5f}) b.tube(v3(0, y, 1.5f), v3(L - 0.6f, y, 1.5f), 0.17f, 0.17f, 12, false, y == 0 ? kWhite : kSteel);
+    b.box(v3(L - 0.45f, 0, 1.5f), v3(0.45f, 1.0f, 1.3f), kTruss);  // the plate that meets the ship
 }
 
 static void build_mount(MeshBuilder& b, const WorldConfig& w) {
@@ -106,12 +123,12 @@ static void build_mount(MeshBuilder& b, const WorldConfig& w) {
         b.quad(o + q * ri + u, o + p * ri + u, o + p * ri + t, o + q * ri + t, r * -1.0f, kDark);
         b.quad(o + p * ri + t, o + p * ro + t, o + q * ro + t, o + q * ri + t, v3(0, 0, 1), kTruss);
         b.quad(o + p * ri + u, o + q * ri + u, o + q * ro + u, o + p * ro + u, v3(0, 0, -1), kDark);
-        if (i % 2 == 0) b.box(o + r * 5.4f + t, v3(0.5f, 0.4f, 0.5f), r, cross(v3(0, 0, 1), r), v3(0, 0, 1), kRed);  // hold-down clamps
+        if (i % 2 == 0) b.box(o + r * 5.25f + t, v3(0.65f, 0.4f, 0.5f), r, cross(v3(0, 0, 1), r), v3(0, 0, 1), kRed);  // hold-down clamps
     }
 }
 
 // Placed where the aerial photo shows them.
-static void build_surroundings(MeshBuilder& b) {
+void build_surroundings(MeshBuilder& b) {
     // Vertical propellant tanks, two rows of four, with ladders and pipes.
     for (int i = 0; i < 8; ++i) {
         const int k = i % 4, row = i / 4;
@@ -199,7 +216,24 @@ static void build_surroundings(MeshBuilder& b) {
 void build_site(MeshBuilder& b, const WorldConfig& w) {
     build_tower(b, w);
     build_mount(b, w);
-    build_surroundings(b);
+}
+
+void build_scrap(MeshBuilder& b, const WorldConfig& w, bool rib) {
+    if (rib) {
+        b.beam(v3(-1.6f, 0, 0), v3(1.4f, 0.3f, 0.2f), 0.22f, kDark);
+        b.beam(v3(0.2f, 0, 0), v3(0.5f, 1.3f, -0.3f), 0.16f, kDark);
+        return;
+    }
+    const float R = w.booster_radius * 0.5f;
+    const int n = 7;
+    for (int i = 0; i < n; ++i) {  // a curved sheet with ragged edges, seen from both sides
+        const float a0 = -0.45f + 0.9f * i / n, a1 = a0 + 0.9f / n;
+        auto at = [&](float a, float y) { return v3(R * sinf(a), y, R * (cosf(a) - 0.95f)); };
+        const float h0 = 0.7f + 0.5f * sinf(i * 2.7f), h1 = 0.7f + 0.5f * sinf((i + 1) * 2.7f), l0 = -0.8f - 0.35f * sinf(i * 4.1f), l1 = -0.8f - 0.35f * sinf((i + 1) * 4.1f);
+        const V3 m = v3(sinf(0.5f * (a0 + a1)), 0, cosf(0.5f * (a0 + a1)));
+        b.quad(at(a0, l0), at(a1, l1), at(a1, h1), at(a0, h0), m, {{0.20f, 0.18f, 0.16f}, 0.6f, 0.6f});
+        b.quad(at(a0, h0), at(a1, h1), at(a1, l1), at(a0, l0), m * -1.0f, kDark);
+    }
 }
 
 void build_carriage(MeshBuilder& b, const WorldConfig& w) {
@@ -352,5 +386,197 @@ void build_fin(MeshBuilder& b, const WorldConfig& w) {
     for (int k = 0; k <= nu; ++k) {
         bool rim = k == 0 || k == nu;
         b.box(x * (in + len * k / nu), v3(rim ? 0.055f : 0.022f, wid / 2 + (rim ? 0.055f : 0), rim ? deep + 0.005f : deep - 0.035f), x, y, z, rim ? frame : wall);
+    }
+}
+
+// Steel ring on top of the booster for launch. The ship's engines light inside it while the
+// two are still together, so it is mostly gaps. Origin at the booster's base.
+void build_ring(MeshBuilder& b, const WorldConfig& w, const StackConfig& k) {
+    const float R = w.booster_radius, z0 = w.booster_length, z1 = z0 + k.ring_length;
+    const Material inside = {{0.16f, 0.16f, 0.17f}, 0.8f, 0.5f};
+    b.tube(v3(0, 0, z0), v3(0, 0, z0 + 0.32f), R + 0.03f, R + 0.03f, 96, false, kSteel);
+    b.tube(v3(0, 0, z1 - 0.32f), v3(0, 0, z1), R + 0.03f, R + 0.03f, 96, false, kSteel);
+    b.tube(v3(0, 0, z0 + 0.1f), v3(0, 0, z1 - 0.1f), R - 0.55f, R - 0.55f, 64, false, inside);
+    const int posts = 40;
+    for (int i = 0; i < posts; ++i) {
+        const float a = 2 * kPi * i / posts, c = 2 * kPi * (i + 1) / posts;
+        const V3 r = v3(cosf(a), sinf(a), 0), t = v3(-r.y, r.x, 0), q = v3(cosf(c), sinf(c), 0);
+        b.box(r * (R - 0.10f) + v3(0, 0, 0.5f * (z0 + z1)), v3(0.13f, 0.10f, 0.5f * (z1 - z0) - 0.3f), r, t, v3(0, 0, 1), kSteel);
+        b.beam(r * (R - 0.12f) + v3(0, 0, z0 + 0.3f), q * (R - 0.12f) + v3(0, 0, z1 - 0.3f), 0.07f, kSteel);
+    }
+}
+
+// Radius of the nose x metres below its tip: an ogive with the point rounded off.
+static float nose_radius(const ShipConfig& s, float R, float x) {
+    const float L = s.nose_length, t = clampf(1 - x / L, 0.0f, 1.0f), rho = (R * R + L * L) / (2 * R);
+    const float ogive = sqrtf(rho * rho - t * t * L * L) - (rho - R), ellipse = R * sqrtf(1 - t * t);
+    return 0.55f * ogive + 0.45f * ellipse;
+}
+float ship_radius(const ShipConfig& s, float R, float z) {
+    const float x = s.length - z;
+    return x >= s.nose_length ? R : nose_radius(s, R, maxf(x, 0.0f));
+}
+
+// The outer skin, one smooth surface; the shader draws its sheets and heat shield tiles.
+void build_ship_skin(MeshBuilder& b, const WorldConfig& w, const ShipConfig& s) {
+    const int seg = 128, wall = 20, nose = 64;
+    const float R = w.booster_radius, z1 = s.length - s.nose_length;
+    std::vector<float> zs;
+    for (int i = 0; i < wall; ++i) zs.push_back(z1 * i / wall);
+    for (int i = 0; i <= nose; ++i) { float t = 1 - (float)i / nose; zs.push_back(s.length - s.nose_length * t * t); }  // finer toward the tip
+    for (float z : zs) {
+        const float r = maxf(ship_radius(s, R, z), 0.002f), d = 0.01f;
+        const float slope = z + d > s.length ? -20.0f : (ship_radius(s, R, z + d) - ship_radius(s, R, z - d)) / (2 * d);
+        for (int i = 0; i <= seg; ++i) {
+            const float a = 2 * kPi * i / seg;
+            const V3 n = normalize(v3(cosf(a), sinf(a), -slope));
+            b.verts.push_back({v3(r * cosf(a), r * sinf(a), z), n, kSteel.color, kSteel.metal, 0.20f});
+        }
+    }
+    for (unsigned j = 0; j + 1 < zs.size(); ++j)
+        for (unsigned i = 0; i < seg; ++i) {
+            const unsigned k = j * (seg + 1) + i, up = k + seg + 1;
+            for (unsigned q : {k, k + 1, up + 1, k, up + 1, up}) b.idx.push_back(q);
+        }
+}
+
+// Everything else fixed to the ship: engines, flap hinges, doors, pipes.
+void build_ship_parts(MeshBuilder& b, const WorldConfig& w, const ShipConfig& s) {
+    const float R = w.booster_radius;
+    const Material inside = {{0.20f, 0.20f, 0.21f}, 0.8f, 0.5f}, bell = {{0.30f, 0.26f, 0.24f}, 1.0f, 0.4f};
+    // Skirt and engines: three for the air in the middle, three with wide bells for vacuum.
+    b.tube(v3(0, 0, 0), v3(0, 0, 3.2f), R - 0.06f, R - 0.06f, 64, false, inside);
+    b.tube(v3(0, 0, 3.2f), v3(0, 0, 3.25f), R - 0.06f, R - 0.06f, 64, true, kDark);
+    auto engine = [&](float bearing, float out, float exit, float z0) {
+        const V3 p = v3(cosf(bearing), sinf(bearing), 0) * out;
+        const int n = 8;
+        for (int i = 0; i < n; ++i) {  // bell: opens fast at the throat, then straightens
+            auto r = [&](float t) { return 0.14f + (exit - 0.14f) * sqrtf(1 - t); };
+            const float a = (float)i / n, c = (float)(i + 1) / n, h = 2.3f - z0;
+            b.tube(p + v3(0, 0, z0 + h * a), p + v3(0, 0, z0 + h * c), r(a), r(c), 40, false, bell);
+        }
+        b.tube(p + v3(0, 0, 2.3f), p + v3(0, 0, 3.2f), 0.34f, 0.40f, 20, false, inside);
+    };
+    for (int i = 0; i < 3; ++i) {
+        engine(2 * kPi * i / 3, 0.95f, 0.62f, 0.55f);
+        engine(2 * kPi * i / 3 + kPi / 3, 2.85f, 1.15f, 0.15f);
+    }
+    // Fairings over the flap hinges. The forward ones follow the nose as it narrows.
+    for (int i = 0; i < 4; ++i) {
+        const bool aft = i < 2;
+        const V3 out = flap_span(s, i, 0);
+        const float mid = aft ? s.aft_flap_z : s.fwd_flap_z, half = aft ? 6.3f : 4.3f, r = aft ? 0.42f : 0.30f;
+        const int n = 12;
+        for (int k = 0; k < n; ++k) {
+            const float a = mid - half + 2 * half * k / n, c = mid - half + 2 * half * (k + 1) / n;
+            const V3 p = out * ship_radius(s, R, a) + v3(0, 0, a), q = out * ship_radius(s, R, c) + v3(0, 0, c);
+            b.tube(p, q, k == 0 ? 0.6f * r : r, k == n - 1 ? 0.3f * r : r, 20, k == 0 || k == n - 1, kSteel);
+        }
+    }
+    // What the tower holds it by: a stout fitting on each side right under the forward flaps,
+    // with a pin that comes to rest on the arm's rail.
+    for (float s2 : {-1.0f, 1.0f}) {
+        const V3 x = v3(1, 0, 0), o = v3(0, s2, 0), u = v3(0, 0, 1);
+        const float pz = w.pin_z;
+        b.box(o * (R + 0.05f) + u * (pz + 1.1f), v3(0.95f, 0.16f, 1.45f), x, o, u, kSteel);        // plate on the wall
+        b.box(o * (R + 0.55f) + u * (pz + 0.95f), v3(0.42f, 0.55f, 0.36f), x, o, u, kDark);       // the bracket
+        for (float k : {-0.62f, 0.62f}) {                                                          // its two cheeks
+            b.box(o * (R + 0.45f) + x * k + u * (pz + 0.80f), v3(0.10f, 0.45f, 0.75f), x, o, u, kSteel);
+            b.beam(o * (R + 0.1f) + x * k + u * (pz + 2.35f), o * (R + 1.15f) + x * k + u * (pz + 1.1f), 0.22f, kSteel);
+        }
+        b.tube(o * (R - 0.1f) + u * (pz + 0.35f), o * (w.pin_r + 0.55f) + u * (pz + 0.35f), 0.35f, 0.35f, 24, true, kSteel);
+        b.tube(o * (w.pin_r + 0.55f) + u * (pz + 0.35f), o * (w.pin_r + 0.65f) + u * (pz + 0.35f), 0.46f, 0.46f, 24, true, kDark);
+    }
+    // On the bare side: the slot the satellites leave through, its frame, pipes and the plate
+    // for the tower's lines.
+    const V3 back = v3(-1, 0, 0), y = v3(0, 1, 0), z = v3(0, 0, 1);
+    const int n = 16;
+    for (int i = 0; i < n; ++i) {
+        const float a = kPi + 0.80f * (2.0f * (i + 0.5f) / n - 1), half = 0.80f * R / n;
+        const V3 r = v3(cosf(a), sinf(a), 0), t = v3(-r.y, r.x, 0);
+        for (float e : {-0.5f, 0.5f}) b.box(r * (R + 0.02f) + z * (35.2f + e), v3(0.04f, half, 0.06f), r, t, z, kSteel);
+    }
+    for (float a : {kPi - 0.55f, kPi + 0.55f}) {
+        const V3 r = v3(cosf(a), sinf(a), 0), t = v3(-r.y, r.x, 0);
+        b.box(r * (R + 0.07f) + z * 17.5f, v3(0.10f, 0.20f, 14.5f), r, t, z, kSteel);
+        for (float h = 4; h < 32; h += 1.83f) b.box(r * (R + 0.09f) + z * h, v3(0.11f, 0.27f, 0.05f), r, t, z, inside);
+    }
+    b.box(back * (R + 0.05f) + z * 2.2f, v3(0.12f, 0.9f, 1.0f), v3(1, 0, 0), y, z, inside);
+    for (float s2 : {-0.45f, 0.45f}) b.tube(back * (R + 0.05f) + y * s2 + z * 2.2f, back * (R + 0.24f) + y * s2 + z * 2.2f, 0.24f, 0.24f, 20, true, kDark);
+    for (float h : {9.0f, 20.0f, 31.5f}) b.tube(back * R + y * 1.6f + z * h, back * (R + 0.3f) + y * 1.6f + z * h, 0.14f, 0.14f, 16, true, inside);
+}
+
+// What shows through the open slot: bare walls, the dispenser's rails and the track that
+// pushes the satellites out.
+void build_bay(MeshBuilder& b, const ShipConfig& s, const OrbitConfig& o) {
+    const Material wall = {{0.30f, 0.30f, 0.31f}, 0.4f, 0.5f}, frame = {{0.42f, 0.42f, 0.43f}, 0.5f, 0.4f}, dark = {{0.10f, 0.10f, 0.11f}, 0.2f, 0.6f};
+    const float R = 4.32f, lo = o.slot_z - 1.3f, hi = s.length - s.nose_length + 1.0f;
+    const V3 x = v3(1, 0, 0), y = v3(0, 1, 0), z = v3(0, 0, 1);
+    for (float h = lo; h < hi; h += 0.42f) b.tube(z * h, z * minf(h + 0.42f, hi), R, R, 96, false, wall);
+    b.tube(z * (lo - 0.05f), z * lo, R, R, 64, true, dark);
+    b.tube(z * hi, z * (hi + 0.05f), R, R, 64, true, dark);
+    for (int i = 0; i < 24; ++i) {  // stringers, clear of the slot
+        const float a = 2 * kPi * (i + 0.5f) / 24;
+        if (fabsf(a - kPi) < o.slot_half + 0.1f) continue;
+        const V3 r = v3(cosf(a), sinf(a), 0);
+        b.box(r * (R - 0.06f) + z * (0.5f * (lo + hi)), v3(0.06f, 0.04f, 0.5f * (hi - lo)), r, v3(-r.y, r.x, 0), z, frame);
+    }
+    const float deck = o.slot_z - 0.5f * o.sat.z - 0.10f, in = 0.9f;
+    for (float side : {-1.0f, 1.0f}) {
+        b.box(v3(-1.0f, side * 1.9f, deck - 0.06f), v3(2.9f, 0.16f, 0.06f), frame);   // the track it slides along
+        b.box(v3(-0.6f, side * 1.9f, deck - 0.60f), v3(0.12f, 0.12f, 0.5f), frame);
+        for (float along : {in - 1.2f, in + 1.2f})  // the rails that hold the stack
+            b.box(v3(along, side * (0.5f * o.sat.y + 0.14f), 0.5f * (deck + hi - 0.6f)), v3(0.07f, 0.06f, 0.5f * (hi - 0.6f - deck)), frame);
+    }
+    b.box(v3(in, 0, hi - 0.7f), v3(1.4f, 0.5f * o.sat.y + 0.2f, 0.08f), frame);
+    (void)x; (void)y;
+}
+
+void build_door(MeshBuilder& b, const WorldConfig& w, const OrbitConfig& o) {
+    const float R = w.booster_radius, hinge = -R * cosf(o.slot_half);
+    const int n = 20;
+    for (int i = 0; i < n; ++i) {
+        const float a = kPi + o.slot_half * (2.0f * (i + 0.5f) / n - 1), half = o.slot_half * R / n;
+        const V3 r = v3(cosf(a), sinf(a), 0), t = v3(-r.y, r.x, 0);
+        b.box(v3(r.x * (R - 0.05f) - hinge, r.y * (R - 0.05f), -0.5f * o.slot_height), v3(0.03f, half, 0.5f * o.slot_height), r, t, v3(0, 0, 1), kSteel);
+    }
+}
+
+// A flat-packed satellite: antennas underneath, the solar wing folded on top.
+void build_satellite(MeshBuilder& b, const OrbitConfig& o) {
+    const float hx = 0.5f * o.sat.x, hy = 0.5f * o.sat.y, hz = 0.5f * o.sat.z;
+    const Material body = {{0.34f, 0.35f, 0.37f}, 0.7f, 0.35f}, white = {{0.72f, 0.73f, 0.74f}, 0.0f, 0.5f};
+    const Material cell = {{0.020f, 0.035f, 0.100f}, 0.3f, 0.22f}, line = {{0.45f, 0.46f, 0.48f}, 0.6f, 0.35f}, foil = {{0.55f, 0.42f, 0.22f}, 0.9f, 0.35f};
+    b.box(v3(0, 0, 0), v3(hx, hy, 0.6f * hz), body);
+    for (int i = 0; i < 4; ++i) b.box(v3(0, hy * (-0.72f + 0.48f * i), -0.66f * hz), v3(0.80f * hx, 0.20f * hy, 0.10f * hz), white);
+    for (int j = 0; j < 12; ++j) for (int i = 0; i < 6; ++i)  // cells
+        b.box(v3(hx * (-0.80f + 0.32f * i), hy * (-0.88f + 0.16f * j), 0.74f * hz), v3(0.150f * hx, 0.074f * hy, 0.16f * hz), cell);
+    b.box(v3(0, 0, 0.66f * hz), v3(0.98f * hx, 0.98f * hy, 0.10f * hz), line);
+    for (float s : {-1.0f, 1.0f}) {
+        b.box(v3(s * 0.97f * hx, 0, 0), v3(0.03f * hx, hy, 0.95f * hz), line);
+        b.box(v3(0, s * 0.985f * hy, 0), v3(hx, 0.015f * hy, 0.95f * hz), foil);
+        for (float t : {-0.6f, 0.6f}) b.tube(v3(s * hx, t * hy, 0), v3(s * (hx + 0.07f), t * hy, 0), 0.09f, 0.07f, 16, true, line);
+    }
+}
+
+// One flap: hinge along z at the origin, reaching out along +x, about 0.4 m thick.
+void build_flap(MeshBuilder& b, bool aft) {
+    // Outline, counter-clockwise from the foot of the hinge. The upper edge is swept back.
+    const V3 big[6] = {{0, 0, -6.0f}, {3.7f, 0, -6.0f}, {4.2f, 0, -5.3f}, {4.2f, 0, -0.6f}, {3.8f, 0, 0.5f}, {0, 0, 6.2f}};
+    const V3 small_[6] = {{-0.1f, 0, -4.0f}, {2.9f, 0, -4.0f}, {3.3f, 0, -3.5f}, {3.3f, 0, -0.9f}, {3.0f, 0, -0.2f}, {-1.0f, 0, 4.1f}};
+    const V3* p = aft ? big : small_;
+    const int n = 6;
+    const V3 half = v3(0, aft ? 0.21f : 0.16f, 0), y = v3(0, 1, 0);
+    const float thin = 0.55f;  // the outer edge is slimmer than the root
+    auto at = [&](int i, float side) { return p[i] + half * (side * (p[i].x > 1 ? thin : 1.0f)); };
+    for (float side : {-1.0f, 1.0f}) {
+        const unsigned k = (unsigned)b.verts.size();
+        for (int i = 0; i < n; ++i) b.verts.push_back({at(i, side), y * side, kSteel.color, kSteel.metal, 0.26f});
+        for (unsigned i = 1; i + 1 < (unsigned)n; ++i) for (unsigned q : {0u, i, i + 1}) b.idx.push_back(k + q);
+    }
+    for (int i = 0; i < n; ++i) {
+        const int j = (i + 1) % n;
+        const V3 d = p[j] - p[i];
+        b.quad(at(i, -1), at(j, -1), at(j, 1), at(i, 1), normalize(v3(-d.z, 0, d.x)) * -1.0f, kDark);
     }
 }

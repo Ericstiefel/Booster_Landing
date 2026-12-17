@@ -1,9 +1,16 @@
 #include "sim/sim.h"
-#include "sim/env.h"
+#include "sim/craft.h"
+#ifdef SHIP_AGENT
+#include "sim/ship_player.h"
+#else
+#include "sim/player.h"
+#endif
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 
 static constexpr int kWords = sizeof(EnvState) / 4;
 static_assert(sizeof(EnvState) % 4 == 0, "EnvState must be made of 4-byte members");
@@ -52,12 +59,12 @@ __global__ void start_kernel(unsigned* w, float* obs, int n, SimConfig c, StartB
     EnvState e;
     start_attempt(b, e, hash_u(seed, i, 11));
     store(w, n, i, e);
-    store_obs(obs, n, i, observe(c, e));
+    store_obs(obs, n, i, Craft(c).observe(e));
 }
 
 __global__ void observe_kernel(const unsigned* w, float* obs, int n, SimConfig c) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) store_obs(obs, n, i, observe(c, load(w, n, i)));
+    if (i < n) store_obs(obs, n, i, Craft(c).observe(load(w, n, i)));
 }
 
 __global__ void last_kernel(const EnvState* frames, int* last, int flights, int capacity, int count) {
@@ -78,7 +85,7 @@ __global__ void reset_kernel(unsigned* w, float* obs, int n, SimConfig c, unsign
     EnvState e;
     reset_env(c, e, c.scripted ? i % SC_COUNT : i, seed);
     store(w, n, i, e);
-    store_obs(obs, n, i, observe(c, e));
+    store_obs(obs, n, i, Craft(c).observe(e));
 }
 
 __global__ void advance_kernel(unsigned* w, const float* act, float* obs, float* rewards, int* dones,
@@ -88,7 +95,8 @@ __global__ void advance_kernel(unsigned* w, const float* act, float* obs, float*
     EnvState e = load(w, n, i);
     Action a;
     for (int k = 0; k < ACT_COUNT; ++k) a.u[k] = act[(size_t)k * n + i];
-    StepResult r = advance_env(c, e, a);
+    const Craft craft(c);
+    StepResult r = craft.advance(e, a);
     if (r.done) {
         float earned = e.earned, seconds = e.step * c.dt;
         if (starts.frames) start_attempt(starts, e, hash_u(e.seed, e.step, 13 + i));
@@ -100,7 +108,7 @@ __global__ void advance_kernel(unsigned* w, const float* act, float* obs, float*
     rewards[i] = r.reward;
     dones[i] = r.done;
     store(w, n, i, e);
-    store_obs(obs, n, i, observe(c, e));
+    store_obs(obs, n, i, craft.observe(e));
 }
 
 __global__ void step_kernel(unsigned* w, const float* act, int n, SimConfig c, int steps) {
@@ -110,9 +118,10 @@ __global__ void step_kernel(unsigned* w, const float* act, int n, SimConfig c, i
     if (c.scripted || c.autopilot == 1) {
         for (int s = 0; s < steps && e.outcome == RUNNING; ++s) step_env(c, e);
     } else {
+        const Craft craft(c);
         Action a;
         for (int k = 0; k < ACT_COUNT; ++k) a.u[k] = act[(size_t)k * n + i];
-        for (int s = 0; s < steps && e.outcome == RUNNING; ++s) step_env(c, e, a);
+        for (int s = 0; s < steps && e.outcome == RUNNING; ++s) craft.step(e, a);
     }
     store(w, n, i, e);
 }
@@ -170,7 +179,140 @@ StartBank::~StartBank() {
     cudaFree(frames_);
     cudaFree(last_);
 }
-void StartBank::fill(const SimConfig& cfg, const std::vector<int>& levels, int flights, unsigned seed) {
+void StartBank::keep(int flights, int capacity) {
+    if (flights == view.flights && capacity == view.capacity && frames_) return;
+    cudaFree(frames_);
+    cudaFree(last_);
+    CU(cudaMalloc(&frames_, (size_t)flights * capacity * sizeof(EnvState)));
+    CU(cudaMalloc(&last_, flights * sizeof(int)));
+    view.frames = frames_;
+    view.last = last_;
+    view.flights = flights;
+    view.capacity = capacity;
+}
+#ifdef SHIP_AGENT
+// What somebody playing might leave the agent with: steered here and there, then toward the
+// tower, and taken over at any moment. Returns how many states it kept.
+static int fly_by_hand(LaunchConfig l, unsigned seed, float every, EnvState* frames, int capacity) {
+    set_ship_player(l);
+    l.home.prop = kShipProp - 12000 * uniform01(seed, 8, 0);
+    const Descent d(l);
+    EnvState e = ship_start(l, (int)(seed >> 8), seed);
+    ShipFeel feel = {};
+    ShipHands g;
+    Stick k;
+    const float wild = 60 * uniform01(seed, 8, 1) * uniform01(seed, 8, 2), early = uniform01(seed, 8, 4) < 0.2f ? 40 * uniform01(seed, 8, 5) : 1e9f;
+    const float from = 70 * uniform01(seed, 8, 3) * uniform01(seed, 8, 6);
+    float change = 0;
+    int n = 0;
+    while (e.outcome == RUNNING && n < capacity) {
+        const float t = e.step * d.k.dt;
+        if (t >= change) {
+            change = t + 0.5f + 3 * uniform01(seed, 9, e.step);
+            const ShipApproach at = read_ship(d, e, g.coming);
+            const bool lost = t < wild;
+            auto key = [&](float off, int c) { return lost ? floorf(3 * uniform01(seed, 10 + c, e.step)) - 1 : off > 6 ? -1.0f : off < -6 ? 1.0f : 0.0f; };
+            const V3 east = l.site.east();
+            const float flip = g.phase == HP_BELLY ? kFlipCarry : 0;
+            k.x = key(at.off.x + flip * east.x, 0);
+            k.y = key(at.off.y + flip * east.y, 1);
+            k.trim = at.lined ? -1.0f : lost && uniform01(seed, 12, e.step) < 0.3f ? 1.0f : 0.0f;
+            if (g.phase == HP_BELLY) k.trim = 0;
+        }
+        if (t > early) k.burn = true;
+        step_ship_down(d, e, fly_ship(d, e, feel, k, g), feel);
+        if (e.outcome != RUNNING || t < from + n * every) continue;
+        EnvState& kept = frames[n++] = e;
+        hand_over(d, kept);
+        kept.touched = e.touched;
+    }
+    // The last moments of a wreck are past saving.
+    return e.outcome == CAUGHT || n == capacity ? n : std::max(0, n - 20);
+}
+
+// The guidance only runs on the processor: fly there, on every core, then copy.
+void StartBank::fill(const SimConfig& cfg, const std::vector<int>& levels, int flights, unsigned seed, float by_hand) {
+    const int total = flights * (int)levels.size();
+    const float every = kEvery * cfg.dt;
+    const int capacity = (int)(HomeConfig().agent_time / every) + 2;
+    std::vector<EnvState> frames((size_t)total * capacity);
+    std::vector<int> last(total, -1);
+    std::atomic<int> next{0};
+    std::vector<std::thread> team;
+    for (unsigned t = 0; t < std::max(1u, std::thread::hardware_concurrency()); ++t) team.emplace_back([&] {
+        for (int i; (i = next++) < total;) {
+            SimConfig c = cfg;
+            craft_level(c, levels[i / flights]);
+            const LaunchConfig l = Craft::around(c);
+            if (i % flights < by_hand * flights) {
+                EnvState* to = &frames[(size_t)i * capacity];
+                int n = 0;
+                for (unsigned k = 0; n == 0; ++k) n = fly_by_hand(l, hash_u(seed, (unsigned)i, 18 + k), every, to, capacity);
+                last[i] = n - 1;
+                continue;
+            }
+            const std::vector<HomeFrame> all = fly_home(l, hash_u(seed, (unsigned)i, 17), 0);
+            float from = -1;
+            int n = 0;
+            for (const HomeFrame& f : all) {
+                if (from < 0 && (f.e.pos.z > l.home.agent_from || !(f.e.failed >> 3 & 1))) continue;
+                if (from < 0) from = f.clock;
+                if (f.e.outcome == CAUGHT) last[i] = n - 1;
+                if (f.e.outcome != RUNNING || n == capacity) break;
+                if (f.clock < from + n * every) continue;
+                EnvState& e = frames[(size_t)i * capacity + n++] = f.e;
+                e.step = (int)((f.clock - from) / cfg.dt + 0.5f);
+            }
+        }
+    });
+    for (std::thread& t : team) t.join();
+    keep(total, capacity);
+    CU(cudaMemcpy(frames_, frames.data(), frames.size() * sizeof(EnvState), cudaMemcpyHostToDevice));
+    CU(cudaMemcpy(last_, last.data(), last.size() * sizeof(int), cudaMemcpyHostToDevice));
+}
+#else
+// What somebody playing might leave the agent with: steered here and there, then toward the
+// tower, and taken over at any moment. Returns how many states it kept.
+static int fly_by_hand(const SimConfig& usual, unsigned seed, float every, EnvState* frames, int capacity) {
+    SimConfig c = usual;
+    set_player(c);
+    c.vehicle.landing_prop -= 25000 * uniform01(seed, 8, 0);
+    EnvState e = {};
+    reset_env(c, e, (int)(seed >> 8), seed);
+    Stick k;
+    const float wild = 45 * uniform01(seed, 8, 1) * uniform01(seed, 8, 2), from = 60 * uniform01(seed, 8, 3) * uniform01(seed, 8, 6);
+    const float early = uniform01(seed, 8, 4) < 0.2f ? 30 * uniform01(seed, 8, 5) : 1e9f;
+    float change = 0;
+    int n = 0;
+    while (e.outcome == RUNNING && n < capacity) {
+        const float t = e.step * c.dt;
+        if (t >= change) {
+            change = t + 0.5f + 3 * uniform01(seed, 9, e.step);
+            const Approach at = read_approach(c, e, read_flight(c, e));
+            const V3 off = pins_off(c.world, e);
+            const bool lost = t < wild;
+            auto key = [&](float x, int way) { return lost ? floorf(3 * uniform01(seed, 10 + way, e.step)) - 1 : x > 6 ? -1.0f : x < -6 ? 1.0f : 0.0f; };
+            k.x = key(off.x, 0);
+            k.y = key(off.y, 1);
+            k.trim = at.lined ? -1.0f : lost && uniform01(seed, 12, e.step) < 0.3f ? 1.0f : 0.0f;
+            if (e.phase == PH_COAST) k.trim = 0;
+        }
+        if (t > early) k.burn = true;
+        step_env(c, e, player(c, e, k));
+        if (e.outcome != RUNNING || t < from + n * every) continue;
+        EnvState& kept = frames[n++] = e;
+        kept.step = kept.starts = kept.relights = kept.lit = 0;
+        kept.f.strain = kept.f.spun = kept.f.wear = kept.f.astray = 0;
+        kept.f.peak[0] = kept.f.peak[1] = c.heat.ambient;
+        for (int z = 0; z < kHeatZones; ++z) kept.f.peak[z >= 2] = maxf(kept.f.peak[z >= 2], kept.f.temp[z]);
+        kept.time_limit = usual.max_time;
+        kept.phase = PH_COAST;
+    }
+    // The last moments of a wreck are past saving.
+    return e.outcome == CAUGHT || n == capacity ? n : std::max(0, n - 14);
+}
+
+void StartBank::fill(const SimConfig& cfg, const std::vector<int>& levels, int flights, unsigned seed, float by_hand) {
     const int total = flights * (int)levels.size();
     int capacity = 0;  // frames for the level with the longest flights
     for (int l : levels) {
@@ -188,22 +330,31 @@ void StartBank::fill(const SimConfig& cfg, const std::vector<int>& levels, int f
         for (int i = 0; i < flights; ++i) envs[i] = i;
         sim.record(envs, kEvery);
         sim.step((int)std::ceil(c.max_time / c.dt) + 1);
-        if (total != view.flights || capacity != view.capacity || !frames_) {
-            cudaFree(frames_);
-            cudaFree(last_);
-            CU(cudaMalloc(&frames_, (size_t)total * capacity * sizeof(EnvState)));
-            CU(cudaMalloc(&last_, total * sizeof(int)));
-            view.frames = frames_;
-            view.last = last_;
-            view.flights = total;
-            view.capacity = capacity;
-        }
+        keep(total, capacity);
         const size_t row = sim.capacity_ * sizeof(EnvState);  // one flight
         CU(cudaMemcpy2D(frames_ + k * flights * capacity, capacity * sizeof(EnvState), sim.rec_, row, row, flights, cudaMemcpyDeviceToDevice));
         last_kernel<<<(flights + kBlock - 1) / kBlock, kBlock>>>(sim.rec_, last_ + k * flights, flights, sim.capacity_, sim.frames_);
         CU(cudaGetLastError());
+        const int mine = (int)(by_hand * flights);
+        if (!mine) continue;
+        // These are flown on the processor, on every core, in place of the first few.
+        std::vector<EnvState> frames((size_t)mine * capacity);
+        std::vector<int> last(mine, -1);
+        std::atomic<int> next{0};
+        std::vector<std::thread> team;
+        for (unsigned t = 0; t < std::max(1u, std::thread::hardware_concurrency()); ++t) team.emplace_back([&] {
+            for (int i; (i = next++) < mine;) {
+                int n = 0;
+                for (unsigned again = 0; n == 0; ++again) n = fly_by_hand(c, hash_u(seed, (unsigned)(i + k * flights), 18 + again), kEvery * c.dt, &frames[(size_t)i * capacity], capacity);
+                last[i] = n - 1;
+            }
+        });
+        for (std::thread& t : team) t.join();
+        CU(cudaMemcpy(frames_ + k * flights * capacity, frames.data(), frames.size() * sizeof(EnvState), cudaMemcpyHostToDevice));
+        CU(cudaMemcpy(last_ + k * flights, last.data(), last.size() * sizeof(int), cudaMemcpyHostToDevice));
     }
 }
+#endif
 std::vector<Obs> BatchSim::read_observations() const {
     std::vector<float> t((size_t)n_ * OBS_COUNT);
     CU(cudaMemcpy(t.data(), obs_, t.size() * sizeof(float), cudaMemcpyDeviceToHost));

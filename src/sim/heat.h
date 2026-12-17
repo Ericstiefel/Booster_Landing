@@ -66,9 +66,8 @@ HD float zone_flux(const SimConfig& c, const EnvState& e, const Plume& p, int zo
 }
 
 // Warms every zone. True if something has failed.
-HD bool step_heat(const SimConfig& c, EnvState& e) {
+HD bool step_heat(const SimConfig& c, EnvState& e, const Plume& p) {
     const HeatConfig& h = c.heat;
-    Plume p = plume_of(c, e);
     bool failed = false;
     for (int z = 0; z < kHeatZones; ++z) {
         float flux = p.diam > 0.01f ? zone_flux(c, e, p, z) : 0.0f;
@@ -79,3 +78,4 @@ HD bool step_heat(const SimConfig& c, EnvState& e) {
     }
     return failed;
 }
+HD bool step_heat(const SimConfig& c, EnvState& e) { return step_heat(c, e, plume_of(c, e)); }

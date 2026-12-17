@@ -1,7 +1,8 @@
 # Rocket Landing
 
 Catch a falling Super Heavy booster with the arms of the Starbase launch tower. Fly it yourself,
-or watch an AI agent that taught itself to do it. Raw C++ and CUDA: it trains on
+or watch an AI agent that taught itself to do it. You can also [launch the whole rocket](#launching-the-whole-rocket),
+put satellites into orbit and catch both the booster and the ship. Raw C++ and CUDA: it trains on
 the GPU, thousands of boosters at once, and the 3D viewer uses Win32 and OpenGL 4.6 with no
 third-party libraries.
 
@@ -60,8 +61,10 @@ extracted download too.
 ./play.bat --level hard         or normal, or realistic
 ```
 
-Steer with the arrow keys until the white dot on the map is on the green one, then hold `S` to come
-down between the arms. `R` tries again. [All the controls](#controls) are below.
+Two rounds: catch the booster, then the ship. Steer with the arrow keys until the white dot on the map
+is on the green one, then hold `S` to come down between the arms. Press `G` at any moment to hand over to
+the trained agent, and again to take it back. If you crash, it blows up, and you try again.
+[How it works, and all the controls](#the-game), are below.
 
 **3. Or watch the agent do it**
 
@@ -72,6 +75,13 @@ down between the arms. `R` tries again. [All the controls](#controls) are below.
 
 `N` shows the next attempt, `L` changes the level, `T` swaps the agent for the hand-written
 autopilot, `1`-`8` change the camera and dragging the mouse looks around. [All the keys](#watching).
+
+**4. Or launch the whole rocket**
+
+```
+./launch.bat                           launch, booster catch, satellites, ship catch
+./launch.bat --level realistic         with engine failures
+```
 
 ## Results
 
@@ -106,33 +116,44 @@ on the open side for the last 300 m, and 2.8 % when it did not. Realistic leaves
 gliding to line up first, and its rule keeps the agent on the open side: it stayed there in
 all 12,000 attempts. Engine failures and wind make little difference on either level.
 
-## Controls
+## The game
 
-When you fly it yourself, with `./play.bat` or `G` in the viewer:
+`./play.bat` opens on a menu: play both rounds, only the booster, only the ship, or watch the agent. `Left` and
+`Right` change the level there.
+
+1. **The booster.** It brakes by itself. You steer it over the arms and bring it down between them.
+2. **The ship.** It falls on its belly, where `Left` and `Right` slide it along its length. Near the
+   ground it flips upright by itself, or when you press `Space`, and from then on it flies like the booster.
 
 | Key | Does |
 |---|---|
 | Arrows | Fly that way, as seen on screen. Let go to stop |
 | `S` | Less power: come down faster, and land once lined up |
 | `W` | More power: brake, or climb back up |
-| `H` | Full manual: `W` / `S` move the power lever (three engines on the left half of the bar, all 13 on the right) and `Space` lights or cuts the engines. All the way down shuts them off; `W` relights |
-| Drag, wheel | Look around, zoom. `C` faces the tower again, `1`-`8` are the other cameras |
-| `R` / `N` / `L` / `P` | Try again / new weather / level / pause |
-| `[` `]` | Slow motion |
-| `F1` `F2` `F3` | Full telemetry, screenshot, save a video |
+| `Space` | The ship: flip upright now |
+| `G` | Hand over to the trained agent, or take over from it, at any moment |
+| `H` | Full manual: `W` / `S` move the power lever and `Space` lights or cuts the engines. You do the braking and the flip yourself |
+| `Enter` | Go on: next round, or try again after a crash |
+| `R` / `N` / `P` | Try again / new weather / pause |
+| Drag, wheel | Look around, zoom. `C` straightens the view, the number keys are other cameras |
+| `[` `]` | Slow motion, faster |
+| `M` | Sound |
+| `F1` `F2` `F3` | Full telemetry, screenshot, save a video (booster only) |
+| `Esc` | Menu |
 
-The green beam rises from the catch point, with a ring every 100 m. The number in the middle of
-the screen is the height above the arms.
+The green beam rises from the catch point, with a ring every 100 m. The big number is the height above the arms.
+On the map, the white dot is where it stops if you let go now: put it on the green one, let go, and hold
+`S` once it says it is lined up. Within about 11 m it locks on and centres itself, and the arrows do nothing
+until you climb away with `W`. If it sinks past the arms, it climbs back up for another go.
 
-It brakes by itself and waits above the arms. On the map, the white dot is where the booster
-stops if you let go now: put it on the green one, let go, and hold `S` once it says it is lined
-up. Within about 11 m it locks on and centres itself, and the arrows do nothing until you climb
-away with `W`.
+**Points:** 1000 for a catch, up to 300 for a soft touchdown and 300 for the propellant you saved. Harder levels
+multiply that by 1.5, 2 and 2.5, and full manual by 1.25. Only the share you flew yourself counts, and
+every crash before the catch costs 250. Your best scores are kept in `best_scores.txt`.
 
-The keys go through a flight computer (`src/sim/player.h`) that works the 13 throttles, gimbal
-and fins, the same one the reference pilot uses. The physics is the same. A person gets some
-allowances: 100 t of propellant instead of 75, three minutes, arms that wait until the booster
-is lined up, and a higher start on easy.
+The keys go through a flight computer (`src/sim/player.h`, `src/sim/ship_player.h`) that works the engines, gimbal,
+fins and flaps. The physics is the same as the agents'. A person gets some allowances: 100 t of propellant
+in the booster instead of 75 and 40 t in the ship instead of 30, no clock to beat, arms that wait until the
+booster is lined up, and a higher start on easy.
 
 ## Watching
 
@@ -141,7 +162,7 @@ is lined up, and a higher start on easy.
 | `N` / `P` | Next or previous attempt (there are 12) |
 | `L` | Change level |
 | `T` | Trained agent or hand-written autopilot, on the same attempts |
-| `G` | Fly it yourself |
+| `G` | Open the game, to fly yourself |
 | `R`, `Space` | Restart, pause |
 | `Left` / `Right`, `[` `]` | Scrub, change speed |
 | `1`-`8` | Camera: tower, chase, onboard, catch, free, auto, ground, orbit |
@@ -165,6 +186,114 @@ that test the catch rules. Video needs ffmpeg (`winget install Gyan.FFmpeg`).
 
 In code, `BatchSim::record({env, ...})` records chosen environments on the GPU and
 `BatchSim::recording(slot)` fetches one.
+
+## Launching the whole rocket
+
+`./launch.bat` flies a whole mission: the ship goes up on the booster, 123 m and 5300 t together, the two
+part, the booster flies back and is caught by the trained agent, and the ship goes on to orbit and hands
+out eight Starlink satellites through a slot in its side. Then it comes home and a second trained agent lands it in
+the arms of the next pad's tower.
+
+By itself the camera follows the booster from the parting to the catch, then the ship. The drifting in space
+is faded out and other quiet stretches run faster, so 22 and a half hours of flight take under 10 minutes. `V`
+switches between ship and booster at any time, `Tab` skips to the next event. Wherever time is skipped, a title says
+where you are now and how much later it is.
+
+**Whatever crashes blows up**, here and in the landing game. Press `X` to see it: the engines of whichever
+you are watching die on the way down. Press `X` again to mend them.
+
+| Who flies | | |
+|---|---|---|
+| Both, joined | the booster's computer | hand-written guidance, `src/sim/ascent.h` |
+| Booster, from the parting down to 16.5 km | return guidance | hand-written, `src/sim/mission.cpp` |
+| **Booster, from 16.5 km to the arms** | **the trained agent** | `policies/agent.policy`, not retrained for this |
+| Ship, up to orbit | the ship's computer | hand-written, `src/sim/mission.cpp` |
+| Ship, from 60 km down to 10 km | the ship's guidance | hand-written, `src/sim/home.cpp` |
+| **Ship, from 10 km to the arms** | **a second trained agent** | `policies/ship.policy`, [trained for it](#the-ships-agent) |
+
+| | Simulated, launch 1 | Real flights |
+|---|---|---|
+| Liftoff | T+2 s | T+2 s |
+| Highest air pressure | T+1:04, 25 kPa | T+1:02 |
+| Main engines off | T+2:33 | T+2:32 to 2:37 |
+| Ship's engines start, the two part | T+2:35, 2:36 | hot staging at T+2:38 to 2:40 |
+| Height and speed then | 70 km, 1500 m/s | 71-74 km, 1520-1590 m/s (Flights 5 and 7) |
+| Boostback burn ends | T+3:44 | T+3:38 to 3:41 |
+| Staging ring thrown off | T+3:46 | T+3:40 to 3:43 |
+| Booster's highest point | 111 km | 110 km |
+| Booster caught | T+7:02 | T+6:54 to 6:55 |
+| Ship's engines off | T+8:56 | T+8:57 |
+| Satellites out | T+18:38 to 25:03 | T+18:27 to 25:32 |
+| Orbit | 150 x 272 km | 262 x 275 km on Flight 14 |
+| Ship's speed 1 km up | about 100 m/s | 98 m/s on Flight 5 |
+| Ship's landing burn | about 16 s | 12 s on Flight 15 |
+| Ship caught | T+22:32:28, set to match | T+22:32:28 on Flight 15 |
+
+Real figures: [Flight 5](https://en.wikipedia.org/wiki/Starship_flight_test_5),
+[7](https://en.wikipedia.org/wiki/Starship_flight_test_7), [10](https://en.wikipedia.org/wiki/Starship_flight_test_10),
+[11](https://en.wikipedia.org/wiki/Starship_flight_test_11), [14](https://en.wikipedia.org/wiki/Starship_flight_14),
+[15](https://en.wikipedia.org/wiki/Starship_flight_15), the first to catch a ship,
+[the ship's speed on Flight 5](https://thespacebucket.com/what-exactly-happened-on-starships-fifth-launch-attempt/), and
+[a DLR study](https://elib.dlr.de/214509/1/s12567-025-00625-8.pdf) of Flights 5 and 7. The guidance was tuned
+to match these, so they show that the model can fly the real profile, not that it predicts it.
+
+Of 400 new missions on each level, this many were caught. Hard and realistic are the same here, as the booster
+always arrives from its own flight:
+
+| | easy | normal | hard, realistic (engines fail) |
+|---|---|---|---|
+| Booster | 400 | 400 | 385 |
+| Ship | 400 | 399 | 396 |
+| Both | 400 | 399 | 381 |
+
+- **Engines:** all 33. The inner 13 steer; the outer 20 are fixed. They light in groups while the
+  clamps hold, and the clamps only let go if enough of them are running. Otherwise it shuts down on the pad.
+- **On the way up:** straight up past the tower, then a slow lean out over the Gulf. It throttles
+  down for the highest air pressure, and again to stay under 2.3 g as the tanks empty. The grid fins stay
+  out but do not steer: the engines do.
+- **Parting:** all but three of the booster's engines stop, with 325 t left to fly home. The ship lights all six
+  while still attached, its exhaust leaves through the vented ring, and it pulls away. The booster
+  turns over, lights the next ten and burns back toward the tower.
+- **The way back:** it throws off the ring, coasts over the top on cold-gas thrusters, and steers with its fins
+  once there is air. Water cools the tower after launch, or the arms would still be hot at the catch.
+- **The ship:** flies in three dimensions round a turning Earth. The three wide engines stop first, then the
+  three in the middle. In orbit a door folds in, and a dispenser pushes satellites out one at a time while the
+  stack moves down to the slot.
+- **The ship's way home:** the picture comes back 60 km up, at 3600 m/s. The ship falls broadside and steers by
+  folding its four flaps. Down to 10 km its guidance predicts where it will come down and corrects for that. Close above
+  the arms it flips upright on its centre engines, lines up above Pad 1's tower and comes down
+  until the fittings under its forward flaps rest on the rails.
+- **Breaking up:** too much air pressure from the side breaks the rocket.
+- **Drawn:** heat shield tiles as on [the ship that Flight 15 brought back](https://www.space.com/space-exploration/launches-spacecraft/relive-starships-historic-flight-15-with-our-best-photos-from-launch-and-mechazilla-tower-catch):
+  half of the hull, all round the tip of the nose, and bare steel on the rest, tinted by the heat afterwards; flaps, the ring, frost on
+  the cold tanks, each engine's own jet, exhaust that spreads out as the air thins, the glowing air
+  of re-entry, explosions, and the real Earth below.
+
+Sizes and masses are in `src/core/config.h`, marked [R] where sourced and [A] where assumed. Assumed, among
+others: the ship's empty mass, the propellant kept for the way home, the load limits, the size of the
+slot and of the satellites, and how far the ship's catch fittings stick out: about 30 cm in reality, over a
+metre here, to reach this tower's rails.
+
+**The site** is laid out from the outlines in [OpenStreetMap](https://www.openstreetmap.org/copyright): the
+two towers stand 349 m apart, both turned 33 degrees south of east, with Pad 2's mount 31 m south of its tower.
+The rocket lifts off from Pad 2 and the booster comes back there, as planned for Flight 15. The ship goes to
+Pad 1, which is the game's own choice: on Flight 15 it came back to Pad 2 as well, a day later, and Pad 1 was
+still being rebuilt.
+
+The keys are the same as for [watching](#watching), without `L`, `T` and `G`, plus `V`, `Tab` and `X`. `N` and `P`
+step through 12 launches with different weather. Camera `4` looks at the pad, the catch or the cargo slot.
+
+```
+./build/Release/viewer.exe --launch --video out.mp4                                  the whole mission
+./build/Release/viewer.exe --launch --time 1120 --cam catch --follow ship --shot out.png    one image, 1120 s after T-0
+./build/Release/viewer.exe --launch --crash booster --video out.mp4                  a crash: booster or ship
+./build/Release/viewer.exe --launch --ship-policy my.policy                          another agent for the ship
+```
+
+Not modelled: propellant slosh, bending, damage from the heat of re-entry, and the ship's burn out of orbit.
+The booster's flight and the ship's last 400 km are over a flat Earth that does not turn. The ship comes
+straight in from the west; on Flight 15 it swung round over the Gulf. Explosions are only
+drawn: the towers survive them. The satellites leave at the same gentle push and do not unfold.
 
 ## The trained agent
 
@@ -190,6 +319,37 @@ It learns with PPO (`src/learn/ppo.cu`), 16384 boosters at once:
   of the reference pilot. The agent is never shown what the pilot did, only where it was.
 - **Levels:** half realistic, a quarter hard, the rest easy and normal.
 - **Exploration:** fades once it flies whole attempts, so that it ends up steady.
+
+## The ship's agent
+
+The same network and trainer, built for the other vehicle (`src/sim/craft.h`), with its own file,
+`policies/ship.policy`. It takes over 10 km up in the belly flop and moves four flaps, three engines and the gas
+thrusters all the way into the arms.
+
+```
+./train_ship.bat                                              carry on training policies/ship.policy
+./build/Release/train_ship.exe --minutes 45 --out my.policy   train a new one, as this one was
+./build/Release/train_ship.exe --test policies/ship.policy    measure it
+```
+
+Against the hand-written guidance, on the same 1000 flights it had never seen on each level:
+
+| | Trained agent | Guidance |
+|---|---|---|
+| Caught on easy | **100 %** | 97.3 % |
+| Caught on normal | **99.7 %** | 90.6 % |
+| Caught on hard | **99.3 %** | 89.0 % |
+| Propellant from 10 km down, of 30 t | 11 t | 21 t |
+| Touchdown | 0.1 m/s | 1.6 m/s |
+
+Half of its later training began wherever a clumsy person had left the ship, so that it can take over in the
+middle of the game. From such moments it catches 98.9 % on easy, 98.2 % on normal and 96.5 % on hard.
+Before that training it was 39 to 45 %.
+
+A first version learned to skip the belly flop and dive tail first at 240 m/s, which is quicker. No ship could
+fly home that way, so falling any way but belly first above 1 km now costs points.
+
+It usually flips on one or two engines, where the real ship lights three.
 
 ## Level details
 
@@ -285,7 +445,16 @@ These need an NVIDIA GPU, and run from this folder.
 ./build/Release/test_learn.exe
 ./build/Release/test_recording.exe
 ./build/Release/test_fly.exe
+./build/Release/test_launch.exe
+./build/Release/test_mission.exe policies/agent.policy
+./build/Release/test_home.exe
+./build/Release/test_ship.exe policies/ship.policy
+./build/Release/test_ship_player.exe
+./build/Release/test_play.exe policies/agent.policy policies/ship.policy
 ```
+
+`test_play` is the game without its picture: both agents take over from a person, and hand back again, at
+random moments on every level.
 
 ## Layout
 
@@ -297,7 +466,8 @@ These need an NVIDIA GPU, and run from this folder.
 | `src/sim/dynamics.h` | Engines, grid fins, drag, mass, contact with the arms, integration |
 | `src/sim/heat.h` | Exhaust heating of the tower and arms |
 | `src/sim/pilot.h` | Hand-written reference pilot, flying through the agent's actions |
-| `src/sim/player.h` | Hand controls: turns arrows and a power lever into the agent's actions |
+| `src/sim/player.h`, `ship_player.*` | Hand controls of the booster and the ship: turn arrows and a power lever into engines, fins and flaps |
+| `src/sim/play.*` | One attempt of the game, flown by a person, an agent or both in turn, and its points |
 | `src/sim/env.h` | Reset and step for one environment |
 | `src/sim/agent.h` | Observations, reward and restarts for learning |
 | `src/learn/policy.*` | The agent's network, its file, and flying with it |
@@ -306,9 +476,16 @@ These need an NVIDIA GPU, and run from this folder.
 | `src/sim/scenarios.h` | Scripted flights that test the catch rules, no physics |
 | `src/sim/sim.cu` | Batched simulation on the GPU, for training |
 | `src/sim/fly.*` | A few attempts at once on the processor, for the viewer |
+| `src/sim/stack.h` | Booster and ship as one rocket: mass, 33 engines, air, clamps, breaking up |
+| `src/sim/ascent.h` | Guidance for the way up |
+| `src/sim/launch.*` | The way up, flown and recorded for the viewer |
+| `src/sim/mission.*` | The whole mission: parting, the booster's return, the ship's orbit and satellites, and what to cut |
+| `src/sim/descent.h` | The ship on its way down: air, flaps, engines, Pad 1's arms, and what its agent sees |
+| `src/sim/home.*` | The ship's way home: its guidance, and handing over to the agent |
+| `src/sim/craft.h` | Which vehicle the training is built for: the booster or the ship |
 | `src/sim/recording.*` | Recorded attempts: log files and interpolated playback |
 | `src/render/` | Renderer, shaders, image loading, procedural models and the steel heat map |
-| `src/app/` | Viewer, the playable game, cameras, telemetry overlay and video export |
+| `src/app/` | Viewer, the playable game and its sound, cameras, telemetry overlay and video export |
 | `packaging/` | The readme inside the download; `cmake --build build --config Release --target package` makes the zip |
 | `assets/` | Ground photos, sky and surface textures, read by the viewer at run time |
 
@@ -319,6 +496,9 @@ Frame: x east (Gulf), y north, z up, origin at the base of the tower. SI units.
 - **Ground:** aerial photos of the real launch site at three scales, from the USGS National Map
   (NAIP, public domain). They are older than some of what stands there today, and land on the
   Mexican side, which they do not cover, is filled in with a mirror image.
+- **The rest of the Earth:** satellite pictures at three scales from
+  [NASA GIBS](https://www.earthdata.nasa.gov/gibs): Blue Marble, Landsat WELD and, for the clouds, VIIRS on
+  13 October 2025. The sea close to the site is painted in.
 - **Sky and close-up textures:** [Poly Haven](https://polyhaven.com) (CC0): Kloofendal 48d
   Partly Cloudy, Sandy Gravel 02, Sparse Grass, Concrete Floor Worn 001. The sky photo also
   lights the scene and reflects in the steel.
@@ -334,3 +514,9 @@ Flame, steam and sea are computed and tuned by eye; they do not affect the simul
 5. **Dynamics, weather and exhaust heating** (done)
 6. **Observations, reward and automatic restarts** (done)
 7. **Training on the GPU, in C++ and CUDA** (done)
+8. **The ship, stacked on the booster and launched as one rocket** (done)
+9. **Separating in flight, and the booster flying back to its catch** (done)
+10. **A second agent, trained for the ship** (done)
+11. **A mission: putting Starlink satellites into orbit** (done)
+12. **Catching the ship on the other pad's tower** (done)
+13. **A game of two rounds, booster and ship, with the agents to take over** (done)

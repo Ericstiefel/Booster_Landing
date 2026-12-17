@@ -1,411 +1,591 @@
 #include "app/game.h"
 #include "app/capture.h"
-#include "app/view.h"
-#include "sim/agent.h"
-#include "sim/player.h"
+#include "app/game_hud.h"
+#include "app/sound.h"
+#include "app/video.h"
+#include "render/image.h"
+#include "render/window.h"
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <future>
+using namespace ui;
 
-static const V3 kWhite = {0.92f, 0.94f, 0.96f}, kDim = {0.60f, 0.65f, 0.70f};
-static const V3 kGreen = {0.35f, 0.90f, 0.45f}, kRed = {1.0f, 0.40f, 0.35f}, kAmber = {1.0f, 0.75f, 0.30f};
+namespace {
 
-static std::string fmt(const char* f, float a = 0, float b = 0) {
-    char s[160];
-    std::snprintf(s, sizeof s, f, a, b);
-    return s;
-}
+enum Mode { BOTH, BOOSTER_ONLY, SHIP_ONLY, MODES };
+enum Screen { MENU, BRIEF, FLYING, OVER };
+enum Item { PLAY_BOTH, PLAY_BOOSTER, PLAY_SHIP, WATCH, LEVEL, SOUND, QUIT, ITEMS };
 
-// Flies a copy ahead with the arrows released.
-static V3 let_go(const SimConfig& c, EnvState e, Stick k) {
-    k.x = k.y = 0;
-    for (int i = 0; i < 600 && e.outcome == RUNNING; ++i) step_env(c, e, player(c, e, k));
-    return e.pos + rotate(e.q, v3(0, 0, c.world.pin_z));
-}
-
-// Everything the display needs to know about the attempt.
-struct Status {
-    EnvState e;
-    Flight f;
-    Stick stick;
-    Approach at;
-    V3 stop;          // where it would come to rest sideways if you let go now
-    std::string way;  // the arrow keys to hold for the catch point
-    float height;     // pins above the rails
-    float err;        // sideways distance to the catch point
-    float fall, side; // speeds
-    float arm_heat;   // 0..1
+// The best results so far, one line per mode and level, next to the program.
+struct Best {
+    int points[MODES][LEVEL_COUNT] = {};
+    static std::string path() { return data_path("best_scores.txt"); }
+    void load() {
+        FILE* f = std::fopen(path().c_str(), "r");
+        if (!f) return;
+        for (int m, l, p; std::fscanf(f, "%d %d %d", &m, &l, &p) == 3;) if (m >= 0 && m < MODES && l >= 0 && l < LEVEL_COUNT) points[m][l] = p;
+        std::fclose(f);
+    }
+    void save() const {
+        FILE* f = std::fopen(path().c_str(), "w");
+        if (!f) return;
+        for (int m = 0; m < MODES; ++m) for (int l = 0; l < LEVEL_COUNT; ++l) std::fprintf(f, "%d %d %d\n", m, l, points[m][l]);
+        std::fclose(f);
+    }
 };
-static Status read_status(const SimConfig& c, const EnvState& e, const Stick& stick, V3 right) {
-    Status s;
-    s.e = e;
-    s.f = read_flight(c, e);
-    s.stick = stick;
-    s.at = read_approach(c, e, s.f);
-    V3 pins = e.pos + s.f.up * c.world.pin_z;
-    s.height = pins.z - c.world.rail_z;
-    s.err = sqrtf((pins.x - c.world.catch_x) * (pins.x - c.world.catch_x) + pins.y * pins.y);
-    s.fall = -s.f.vel.z;
-    s.side = sqrtf(s.f.vel.x * s.f.vel.x + s.f.vel.y * s.f.vel.y);
-    s.arm_heat = heat_share(c, e, 0, 2);
-    s.stop = let_go(c, e, stick);
-    // Judge by where it will stop, not where it is: that is what the keys change.
-    V3 d = v3(c.world.catch_x, 0, 0) - s.stop;
-    float u = d.x * right.x + d.y * right.y, v = -d.x * right.y + d.y * right.x, dead = 8;
-    if (u > dead) s.way += "RIGHT ";
-    if (u < -dead) s.way += "LEFT ";
-    if (v > dead) s.way += "UP ";
-    if (v < -dead) s.way += "DOWN ";
-    s.way = s.way.empty() ? "Let go: it will stop over the arms" : "Hold " + s.way;
-    return s;
-}
 
-// The one thing worth knowing right now.
-static std::string advice(const SimConfig& c, const Status& s, V3& color) {
-    const EnvState& e = s.e;
-    const bool help = s.stick.assist, lit = e.phase != PH_COAST;
-    color = kAmber;
-    if (e.phase == PH_RESTING) { color = kGreen; return "On the arms - hold still"; }
-    if (e.f.prop <= 0) { color = kRed; return "Out of propellant"; }
-    if (!help) {
-        float spare = s.height - 25 - stopping_distance(c, e, s.f);  // leaves room to line up
-        if (s.height > 0 && s.fall > 40 && spare < 0) {
-            color = kRed;
-            if (!lit) return "BRAKE NOW: Space";
-            if (s.stick.power < 0.9f) return "TOO FAST: hold W";
-        }
-        if (!lit) return s.height < 0 ? "Engines are off: Space" : spare < 2.0f * s.fall ? "Get ready to brake (Space)" : "Falling. Steer with the arrows";
-    }
-    if (heat_share(c, e, 2, kHeatZones) > 0.4f) { color = kRed; return "Your exhaust is burning the tower: move away"; }
-    if (s.arm_heat > 0.4f) { color = kRed; return help && s.at.lined ? "The arms are getting hot: hold S to land" : "Your exhaust is burning the arms: move or land"; }
-    if (e.f.prop < 12000) { color = kRed; return help && s.at.lined ? "Low on propellant: hold S to land" : "Low on propellant"; }
-    if (help) {
-        if (s.at.lined) { color = kGreen; return "LINED UP: hold S to come down"; }
-        if (s.at.locked) { color = kGreen; return "LOCKED ON: it is lining itself up"; }
-        return s.way + fmt("   %.0f m to the arms", s.err);
-    }
-    if (s.height < -2) return "Below the arms: climb back up";
-    if (s.fall < -8) return "Climbing: hold S for less power";
-    if (e.phase == PH_BURN13 && s.fall < 40) return "Slow enough: hold S for 3 engines";
-    if (s.height < 100 && s.fall < 30) {
-        if (s.err > 10) return fmt("Move over the arms: %.0f m to go", s.err);
-        if (s.err > 3) return "Let go of the arrows: it lines itself up";
-        color = kGreen;
-        return s.fall > 2.5f && s.height < 6 ? "Slower! Touch down under 3 m/s" : "Lined up: come down gently";
-    }
-    return "";
-}
-
-static std::string verdict(const SimConfig& c, const EnvState& e) {
-    switch (e.outcome) {
-    case CAUGHT: return fmt("Touched down at %.1f m/s with %.0f t of propellant left", e.f.impact, e.f.prop / 1000);
-    case CRASH_GROUND: return e.f.prop <= 0 ? "Ran out of propellant and hit the ground" : "Hit the ground";
-    case CRASH_TOWER: return "Flew into the tower";
-    case CRASH_MOUNT: return "Hit the launch mount";
-    case CRASH_ARMS: return e.f.impact > c.contact.max_touchdown ? fmt("Landed too hard: %.1f m/s, the limit is %.0f", e.f.impact, c.contact.max_touchdown)
-                                                                 : "Struck the arms";
-    case BURNED_TOWER: return "Your exhaust melted the steel";
-    case TIMEOUT: return "Out of time";
-    }
-    return "";
-}
-
-class GameHud {
+class Game {
 public:
-    GameHud(Renderer& r, int w, int h) : r_(r), w_((float)w), h_((float)h), lh_(r.char_h() + 3) {}
-
-    void centred(float y, const std::string& s, V3 c, float scale = 1) {
-        r_.text(0.5f * (w_ - s.size() * r_.char_w() * scale), y, s, c, scale);
+    Game(Renderer& ren, const GameOptions& o, Sound* sound) : ren_(ren), o_(o), sound_(sound), level_(o.level) {
+        best_.load();
+        demo();
     }
-    void banner(float y, const std::string& s, V3 c, float scale) {
-        float width = s.size() * r_.char_w() * scale + 32;
-        r_.panel(0.5f * (w_ - width), y - 8, width, r_.char_h() * scale + 16, 0.62f);
-        centred(y, s, c, scale);
-    }
-
-    void numbers(const SimConfig& c, const Status& s, int attempt) {
-        const EnvState& e = s.e;
-        r_.panel(12, 12, 31 * r_.char_w(), 11.5f * lh_ + 24, 0.62f);
-        float y = 24;
-        auto row = [&](const std::string& t, V3 col) { r_.text(26, y, t, col); y += lh_; };
-        row(fmt("Attempt %.0f, ", (float)attempt) + level_name(c.level), kDim);
-        y += 0.5f * lh_;
-        row(fmt("Above the arms %7.0f m", s.height), kWhite);
-        row(fmt(s.fall >= 0 ? "Falling       %8.1f m/s" : "Climbing      %8.1f m/s", fabsf(s.fall)), s.height < 15 && s.fall > 3 ? kRed : kWhite);
-        row(fmt("Sideways      %8.1f m/s", s.side), kWhite);
-        row(fmt("To catch point %7.0f m", s.err), s.err < 3 ? kGreen : kWhite);
-        row(fmt("Lean          %8.1f deg", acosf(clampf(s.f.up.z, -1, 1)) / kDeg), kWhite);
-        int lit = 0;
-        for (float l : e.f.level) lit += l > 0.01f;
-        row(fmt("Engines lit    %7.0f", (float)lit) + (s.f.alive < kEngines ? fmt(", %.0f dead", (float)(kEngines - s.f.alive)) : ""), s.f.alive < kEngines ? kRed : lit ? kAmber : kDim);
-        row(fmt("Propellant    %8.1f t", e.f.prop / 1000), e.f.prop < 12000 ? kRed : kWhite);
-        V3 wind = mean_wind(c.wind, e.f, e.pos.z) + e.f.gust;
-        row(fmt("Wind          %8.0f mph", sqrtf(wind.x * wind.x + wind.y * wind.y) / kMph), kWhite);
-        float arms = maxf(e.f.temp[0], e.f.temp[1]);
-        row(fmt("Arm steel     %8.0f C", arms), s.arm_heat > 0.4f ? kRed : s.arm_heat > 0.1f ? kAmber : kWhite);
-        row(fmt("Time          %8.1f s", e.step * c.dt), kDim);
-    }
-
-    // Height and distance in the middle of the view, where the eyes already are.
-    void middle(const Status& s) {
-        std::string up = fmt(s.height < -0.5f ? "%.0f m below" : "%.0f m", fabsf(s.height)), side = fmt("%.0f m to side", s.err);
-        float wide = maxf(up.size() * 2.0f, (float)side.size()) * r_.char_w() + 20, y = 0.5f * h_ - 1.5f * lh_;
-        r_.panel(0.5f * (w_ - wide), y - 6, wide, 3.2f * lh_ + 8, 0.40f);
-        centred(y, up, s.height < -0.5f ? kRed : kWhite, 2);
-        centred(y + 2.1f * lh_, side, s.err < 3 ? kGreen : kWhite);
-    }
-
-    // The power lever: three engines on the left half, all 13 on the right.
-    void lever(const SimConfig& c, const Status& s) {
-        const float width = minf(480, w_ - 40), x = 0.5f * (w_ - width), y = h_ - 96, tall = 20;
-        r_.panel(x - 14, y - lh_ - 12, width + 28, tall + 2 * lh_ + 24, 0.62f);
-        float run = s.f.thrust / (kEngines * engine_thrust(c.vehicle, 1, s.f.pressure));
-        const bool cut = s.e.phase == PH_RESTING, lit = s.e.phase != PH_COAST;
-        centred(y - lh_ - 4, cut ? std::string("ENGINES CUT") : !lit ? std::string(s.stick.assist ? "FALLING - it brakes by itself, W brakes now" : "ENGINES OFF - W or Space to light")
-                             : s.stick.assist ? (s.stick.trim > 0 ? "MORE POWER" : s.stick.trim < 0 ? "LESS POWER" : "POWER") + fmt("   thrust %.0f %%", 100 * run)
-                                              : fmt("MANUAL ") + fmt("POWER %.0f %%   thrust %.0f %%", 100 * s.stick.power, 100 * run),
-                cut ? kDim : lit ? kWhite : kAmber);
-        r_.bar(x, y, width, tall, {0.25f, 0.28f, 0.32f}, 0.8f);
-        float at = s.stick.assist ? (lit ? hand_over(s.e) : 0.0f) : s.stick.power;
-        V3 fire = lit ? kAmber : kDim;
-        if (!cut) r_.bar(x, y, width * at, tall, fire, lit ? 0.95f : 0.5f);
-        r_.bar(x + 0.5f * width - 1, y - 3, 2, tall + 6, kWhite);
-        float hold = x + width * clampf(hover_power(c, s.f), 0, 0.5f);
-        r_.bar(hold - 1.5f, y - 3, 3, tall + 6, kGreen);
-        float below = y + tall + 3;
-        r_.text(x, below, "3 engines", kDim);
-        r_.text(clampf(hold - 2.5f * r_.char_w(), x + 10 * r_.char_w(), x + 0.5f * width - 6 * r_.char_w()), below, "hover", kGreen);
-        r_.text(x + 0.5f * width + 8, below, "all 13 engines", kDim);
-    }
-    // The lever setting that matches what the engines are doing.
-    static float hand_over(const EnvState& e) {
-        float sum = 0;
-        int lit = 0;
-        for (float l : e.f.level) if (l > 0.01f) { sum += clampf((l - 0.4f) / 0.6f, 0, 1); ++lit; }
-        float u = lit ? sum / lit : 0.25f;
-        return e.phase == PH_BURN13 ? 0.505f + 0.495f * u : 0.5f * u;
-    }
-
-    // Seen from above and turned like the camera, so the arrows match it.
-    void map(const SimConfig& c, const Status& s, V3 right) {
-        const float size = 210, x = 12, y = h_ - size - lh_ - 22, range = maxf(45, 1.25f * s.err);
-        r_.panel(x, y, size, size, 0.62f);
-        V3 fwd = v3(-right.y, right.x, 0), centre = v3(c.world.catch_x, 0, 0);
-        auto dot_at = [&](V3 p, float half, V3 col) {
-            p = p - centre;
-            float u = dot(p, right) / range, v = dot(p, fwd) / range;
-            if (fabsf(u) > 0.97f || fabsf(v) > 0.97f) return;
-            r_.bar(x + 0.5f * size * (1 + u) - half, y + 0.5f * size * (1 - v) - half, 2 * half, 2 * half, col);
-        };
-        const float m2px = 0.5f * size / range;
-        dot_at(v3(0, 0, 0), maxf(2.5f, c.world.tower_half_width * m2px), kDim);
-        for (int side = -1; side <= 1; side += 2)
-            for (int i = 0; i <= 20; ++i)
-                dot_at(v3(c.world.hinge_x, side * c.world.hinge_y, 0) + arm_dir((float)side, s.e.arm_angle) * (c.world.arm_length * i / 20), maxf(1, 0.8f * m2px), kDim);
-        dot_at(centre, 3, kGreen);
-        V3 p = s.e.pos + s.f.up * c.world.pin_z;
-        for (int i = 1; i < 12; ++i) dot_at(p + (s.stop - p) * (i / 12.0f), 1, kWhite);
-        dot_at(s.stop, 4, kWhite);  // where it stops if you let go
-        dot_at(s.e.pos, maxf(2, 0.6f * c.world.booster_radius * m2px), kRed);
-        dot_at(p, maxf(3, 0.8f * c.world.booster_radius * m2px), kAmber);
-        r_.text(x + 8, y + 5, fmt("%.0f m across", 2 * range), kDim);
-    }
-
-    // Points out the catch point, at the edge of the view if it is out of sight.
-    void marker(const SimConfig& c, const Status& s, const Camera& cam) {
-        V3 d = v3(c.world.catch_x, 0, s.e.carriage_z) - cam.pos, right = cam.right(), up = cross(right, cam.fwd);
-        float z = dot(d, cam.fwd), t = tanf(0.5f * cam.fov_y), a = w_ / h_;
-        float u = dot(d, right) / (t * a), v = dot(d, up) / t;
-        bool inside = z > 1 && fabsf(u) < 0.94f * z && fabsf(v) < 0.80f * z;
-        if (inside) { u /= z; v /= z; }
-        else { float k = 1 / maxf(maxf(fabsf(u) / 0.90f, fabsf(v) / 0.76f), 1e-3f); u *= k; v *= k; }
-        float px = 0.5f * w_ * (1 + u), py = 0.5f * h_ * (1 - v);
-        const float arm = 12;
-        if (inside) for (int i = -1; i <= 1; i += 2) {
-            r_.bar(px + i * arm - 1, py - arm, 2, 2 * arm, kGreen, 0.9f);
-            r_.bar(px - arm, py + i * arm - 1, 2 * arm, 2, kGreen, 0.9f);
-        }
-        if (inside) return;  // the beam and the number in the middle say the rest
-        std::string tag = fmt("< catch %.0f m >", sqrtf(s.height * s.height + s.err * s.err));
-        float tx = clampf(px - 0.5f * tag.size() * r_.char_w(), 8, w_ - tag.size() * r_.char_w() - 8);
-        r_.panel(tx - 4, py + arm + 2, tag.size() * r_.char_w() + 8, r_.char_h() + 4, 0.62f);
-        r_.text(tx, py + arm + 4, tag, kGreen);
-    }
-
-    void controls(float y) {
-        static const char* rows[] = {
-            "Arrows         fly that way, as seen on screen; let go to stop",
-            "S              less power: come down",
-            "W              more power: brake, or climb back up",
-            "H              full manual: the throttle is yours, Space lights engines",
-            "Drag, wheel    look around, zoom       C  face the tower",
-            "1-8            other cameras           [ ]  slow motion",
-            "R  try again   N  new weather   L  level   P  pause",
-            "G  watch the autopilot fly      F3  save a video   Esc  quit"};
-        const float width = 78 * r_.char_w(), x = 0.5f * (w_ - width);
-        r_.panel(x, y, width, 12.5f * lh_ + 24, 0.78f);
-        y += 14;
-        centred(y, "Catch the booster", kWhite, 1.5f);
-        y += 2 * lh_;
-        for (auto s : rows) { r_.text(x + 18, y, s, kWhite); y += lh_; }
-        y += 0.5f * lh_;
-        centred(y, "It brakes by itself. Put the white dot on the green one, then hold S.", kDim);
-        y += 1.2f * lh_;
-        centred(y, "Press any flight key to start", kGreen);
-    }
+    bool over() const { return quit_; }
+    void frame(Window& win, float dt);      // one picture
+    void bot(Window& win, float dt) const;  // presses the keys itself
 
 private:
-    Renderer& r_;
-    float w_, h_, lh_;
+    void demo();                       // the agent flies behind the menu
+    void play(Mode m, bool watch);
+    void begin(bool ship);             // a round; or again
+    void next();                       // after a round
+    void fly(Window& win, float dt);   // keys in flight, and time
+    void menu(Window& win);
+    void advance(float dt);
+    void look_ahead();
+    EnvState shown() const { return rec_.sample(t_); }
+    EnvState local(EnvState e) const { e.pos = e.pos - a_.tower(); return e; }
+    Camera camera(const EnvState& e) const;
+    void face();
+    void draw_scene(const EnvState& e, const Camera& cam, int w, int h);
+    void draw_menu(GameHud& hud, int w, int h);
+    void draw_brief(GameHud& hud, int w, int h);
+    void draw_over(GameHud& hud, int w, int h);
+    void say(const std::string& s) { notice_ = s; notice_left_ = 5; std::puts(s.c_str()); }
+    void blip(bool good = true) { if (sound_) sound_->blip(good); }
+    bool started() const { return screen_ == FLYING || screen_ == OVER || screen_ == MENU; }
+    V3 blast_at() const { const EnvState& e = rec_.frames.back(); return e.pos + rotate(e.q, v3(0, 0, 0.22f * a_.world().booster_length)); }
+
+    Renderer& ren_;
+    GameOptions o_;
+    Sound* sound_;
+    Best best_;
+    Screen screen_ = MENU;
+    Mode mode_ = BOTH;
+    int level_, item_ = 0, weather_ = 0, demos_ = 0;
+    bool quit_ = false, watch_ = false;
+
+    Attempt a_;
+    Recording rec_;               // of the attempt on screen
+    Recording pad2_;              // what stands at Pad 2 while the ship flies: the booster, if it was caught
+    bool parked_ = false;
+    SteelMap steel_;
+    float t_ = 0, ended_ = -1, speed_ = 1, clock_ = 0, over_for_ = 0;
+    bool paused_ = false, telemetry_ = false, touched_ = false, record_ = false;
+    int crashes_[2] = {};
+    Points won_[2];
+
+    Orbit orbit_;
+    int cam_ = CAM_ORBIT;
+    Camera view_;                 // the latest, for the keys and the bot
+    V3 right_ = {1, 0, 0};
+    V3 stop_ = {0, 0, 0}, stop_goal_ = {0, 0, 0};
+    std::future<V3> looking_;
+    Status status_ = {};
+
+    std::string notice_;
+    float notice_left_ = 0;
 };
 
-bool run_game(SimConfig& cfg, unsigned seed, Window& win, Renderer& ren) {
-    Recording rec;
-    EnvState e;
-    Stick stick;
-    SteelMap steel;
-    Orbit orbit;
-    Director director;
-    int cam = CAM_ORBIT, attempt = 0;
-    float t = 0, speed = 1, notice_left = 0;
-    bool started = false, paused = false, telemetry = false;
-    std::string notice;
-    auto say = [&](const std::string& s) { notice = s; notice_left = 5; std::puts(s.c_str()); };
-    auto restart = [&] {
-        set_player(cfg);
-        rec.cfg = cfg;
-        std::memset(&e, 0, sizeof e);
-        reset_env(cfg, e, attempt, seed);
-        rec.frames.assign(1, e);
-        bool assist = stick.assist;
-        stick = Stick();
-        stick.assist = assist;
-        steel = SteelMap();
-        director = Director();
-        orbit.face_tower(cfg.world, e);
-        t = 0;
-        paused = false;
-    };
-    restart();
+// ---- Rounds ----
 
-    auto last = std::chrono::steady_clock::now();
-    while (win.open) {
-        win.poll();
-        auto now = std::chrono::steady_clock::now();
-        float dt = minf(std::chrono::duration<float>(now - last).count(), 0.1f);
-        last = now;
-        const bool* hit = win.pressed;
-        auto axis = [&](int a, int b) { return (win.down[a] ? 1.0f : 0.0f) - (win.down[b] ? 1.0f : 0.0f); };
+void Game::demo() {
+    screen_ = MENU;
+    mode_ = BOTH;
+    parked_ = false;
+    crashes_[0] = crashes_[1] = 0;
+    weather_ = 100 + demos_++;
+    watch_ = true;
+    begin(demos_ % 2 == 0);
+    screen_ = MENU;
+}
 
-        if (hit[VK_ESCAPE]) return false;
-        if (hit['G']) return true;
-        if (hit['L']) { set_level(cfg, (cfg.level + 1) % LEVEL_COUNT); restart(); }
-        if (hit['N']) { ++attempt; restart(); }
-        if (hit['R']) restart();
-        if (hit['P'] && started) paused = !paused;
-        if (hit[VK_F1]) telemetry = !telemetry;
-        if (hit[VK_OEM_4]) speed = maxf(speed * 0.5f, 0.125f);
-        if (hit[VK_OEM_6]) speed = minf(speed * 2.0f, 2.0f);
+void Game::play(Mode m, bool watch) {
+    mode_ = m;
+    watch_ = watch;
+    crashes_[0] = crashes_[1] = 0;
+    won_[0] = won_[1] = Points();
+    parked_ = false;
+    weather_ = (int)(clock_ * 7) % 1000;
+    record_ = false;
+    begin(m == SHIP_ONLY);
+}
 
-        const bool flying = e.outcome == RUNNING && !paused;
-        if (!started)
-            for (int k : {VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, VK_SPACE, (int)'W', (int)'S', (int)'H'}) started |= hit[k];
-        if (flying && started) {
-            if (hit[VK_SPACE]) {
-                stick.burn = stick.assist || !stick.burn;
-                if (stick.burn && stick.power <= 0) stick.power = hover_power(cfg, read_flight(cfg, e));
-            }
-            if (hit['H']) {
-                if (stick.assist && e.phase != PH_COAST) { stick.burn = true; stick.power = GameHud::hand_over(e); }
-                stick.assist = !stick.assist;
-            }
-        }
-
-        EnvState shown = rec.sample(t);
-        for (int k = 0; k < CAM_COUNT; ++k) if (hit['1' + k]) {
-            cam = k == CAM_FREE ? CAM_ORBIT : k;  // W and S are the throttle here
-            director = Director();
-        }
-        if (hit['C']) { cam = CAM_ORBIT; orbit.face_tower(cfg.world, shown); }
-        auto look = [&](const EnvState& s) {
-            return cam == CAM_ORBIT ? orbit.view(cfg.world, s) : scene_camera(cam == CAM_AUTO ? director.pick(cfg.world, s, t) : cam, cfg.world, s);
-        };
-        Camera view = look(shown);
-        if (win.mouse_dx != 0 || win.mouse_dy != 0 || win.wheel != 0) {
-            if (cam != CAM_ORBIT) orbit.take_over(view, cfg.world, shown);
-            cam = CAM_ORBIT;
-            orbit.drag(win.mouse_dx, win.mouse_dy, win.wheel);
-            view = look(shown);
-        }
-
-        // The arrows follow the screen: up is away from the camera.
-        V3 right = view.right();
-        float flat = maxf(sqrtf(right.x * right.x + right.y * right.y), 1e-3f);
-        right = v3(right.x / flat, right.y / flat, 0);
-        float kx = axis(VK_RIGHT, VK_LEFT), ky = axis(VK_UP, VK_DOWN), both = kx != 0 && ky != 0 ? 0.7071f : 1.0f;
-        stick.x = (right.x * kx - right.y * ky) * both;
-        stick.y = (right.y * kx + right.x * ky) * both;
-        float ws = axis('W', 'S');
-        stick.trim = ws;
-        if (flying && started && !stick.assist && ws != 0) {
-            // Going up, it stops at full power on three engines until W is pressed again.
-            float top = stick.power <= 0.5f && !hit['W'] ? 0.5f : 1.0f;
-            if (hit['W'] && stick.power == 0.5f) stick.power = 0.505f;
-            stick.power = clampf(stick.power + 0.45f * ws * dt * speed, 0, top);
-            // Engines cannot run below 40 %, so the bottom of the lever shuts them down.
-            if (ws > 0) stick.burn = true;
-            else if (stick.power <= 0) stick.burn = false;
-        }
-
-        if (started && !paused) t += dt * speed;
-        while (e.outcome == RUNNING && e.step * cfg.dt < t) {
-            step_env(cfg, e, player(cfg, e, stick));
-            rec.frames.push_back(e);
-        }
-        if (win.width < 8 || win.height < 8) { Sleep(20); continue; }  // minimised
-        if (hit[VK_F3]) say(start_capture(rec));
-        shown = rec.sample(t);
-        view = look(shown);
-        steel.seek(rec, t);
-        ren.draw(shown, steel, view, t, win.width, win.height);
-        ren.beam(v3(cfg.world.catch_x, 0, cfg.world.rail_z), view);
-
-        const Status s = read_status(cfg, shown, stick, right);
-        GameHud hud(ren, win.width, win.height);
-        const float h = (float)win.height, mid = 26;
-        notice_left -= dt;
-        if (telemetry) {
-            HudInfo info;
-            info.cam = cam; info.speed = speed; info.paused = paused;
-            draw_hud(ren, cfg, shown, info, win.width, win.height);
-        } else {
-            hud.numbers(cfg, s, attempt + 1);
-            hud.map(cfg, s, right);
-        }
-        hud.marker(cfg, s, view);
-        hud.lever(cfg, s);
-        if (started && shown.outcome == RUNNING && cam != CAM_ONBOARD) hud.middle(s);
-        if (!started) hud.controls(0.22f * h);
-        else if (shown.outcome != RUNNING) {
-            bool won = shown.outcome == CAUGHT;
-            hud.banner(mid, won ? "CAUGHT!" : "LOST", won ? kGreen : kRed, 3);
-            hud.banner(mid + 80, verdict(cfg, shown), kWhite, 1);
-            hud.banner(mid + 120, fmt("Score %.1f     R try again   N new weather   L level   F3 save a video", score(cfg, shown)), kDim, 1);
-        } else if (paused) hud.banner(mid, "PAUSED", kWhite, 2);
-        else {
-            V3 col;
-            std::string tip = advice(cfg, s, col);
-            if (!tip.empty()) hud.banner(26, tip, col, 1.5f);
-        }
-        std::string foot = notice_left > 0 ? notice
-            : "Arrows steer  S down  W up  H manual/assisted  Drag look  C face tower  R retry  N new  L level  P pause  F1 telemetry  G autopilot";
-        if (speed != 1) foot = fmt("%.3gx speed   ", speed) + foot;
-        ren.panel(0, h - ren.char_h() - 11, (float)win.width, ren.char_h() + 11, 0.55f);
-        ren.text(12, h - ren.char_h() - 5, foot, notice_left > 0 ? kWhite : kDim);
-        ren.flush_overlay();
-        if (hit[VK_F2]) say(save_shot(ren));
-        ren.present(win.width, win.height);
-        win.swap();
+void Game::begin(bool ship) {
+    if (looking_.valid()) looking_.wait();
+    looking_ = std::future<V3>();
+    if (ship && !parked_) {  // nobody at Pad 2
+        Attempt none;
+        none.start(false, level_, weather_, o_.seed, nullptr);
+        pad2_.cfg = none.cfg;
+        pad2_.frames.assign(1, none.e);
     }
-    return false;
+    a_.start(ship, level_, weather_, o_.seed, ship ? o_.ship : o_.booster);
+    if (watch_) a_.give(true);
+    rec_.cfg = a_.cfg;
+    rec_.frames.assign(1, a_.e);
+    steel_ = SteelMap();
+    t_ = 0;
+    ended_ = -1;
+    over_for_ = 0;
+    paused_ = touched_ = false;
+    speed_ = 1;
+    stop_ = stop_goal_ = a_.stop();
+    cam_ = CAM_ORBIT;
+    face();
+    screen_ = BRIEF;
+}
+
+// Looks toward the tower; with the ship, from the side it glides past, so that left and right steer it.
+void Game::face() {
+    if (a_.ship) {
+        orbit_ = Orbit();
+        orbit_.yaw = a_.lc.site.turn - 0.5f * kPi;  // from the north, its bare side
+        orbit_.pitch = -0.28f;
+        orbit_.dist = 150;
+    } else orbit_.face_tower(a_.cfg.world, a_.e);
+}
+
+void Game::next() {
+    const bool caught = a_.e.outcome == CAUGHT;
+    if (!caught) { begin(a_.ship); return; }
+    if (mode_ == BOTH && !a_.ship) {
+        pad2_ = rec_;
+        parked_ = true;
+        begin(true);
+        return;
+    }
+    demo();
+}
+
+void Game::advance(float dt) {
+    if (ended_ >= 0) over_for_ += dt;
+    if (paused_ || screen_ == BRIEF) return;
+    t_ += dt * speed_;
+    while (a_.e.step * 0.01f < t_ && (a_.e.outcome == RUNNING || (a_.ship && a_.e.outcome == CAUGHT && t_ < ended_ + 15))) {
+        a_.step();
+        rec_.frames.push_back(a_.e);
+        if (a_.e.touched && !touched_) { touched_ = true; if (sound_ && screen_ != MENU) sound_->clang(); }
+        if (a_.e.outcome == RUNNING || ended_ >= 0) continue;
+        ended_ = a_.e.step * 0.01f;
+        if (screen_ == MENU) continue;
+        screen_ = OVER;
+        if (a_.lost()) {
+            if (!watch_) ++crashes_[a_.ship];
+            if (sound_) sound_->boom(minf(length(blast_at() - view_.pos) / 340, 1.5f));
+            continue;
+        }
+        won_[a_.ship] = points(a_, crashes_[a_.ship]);
+        const int total = won_[0].total + won_[1].total;
+        if (mode_ == BOTH && !a_.ship) continue;
+        int& top = best_.points[mode_][level_];
+        record_ = total > top;
+        if (record_) { top = total; best_.save(); }
+    }
+}
+
+// Where it would stop takes a few milliseconds to work out, so that happens on the side.
+void Game::look_ahead() {
+    if (a_.e.outcome != RUNNING) return;
+    if (looking_.valid() && looking_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) stop_goal_ = looking_.get();
+    if (!looking_.valid()) looking_ = std::async(std::launch::async, [a = a_] { return a.stop(); });
+    if (!sound_) stop_goal_ = looking_.get();  // without a window, the same every time
+    stop_ = stop_ + (stop_goal_ - stop_) * 0.25f;
+}
+
+// ---- Keys ----
+
+void Game::menu(Window& win) {
+    const bool* hit = win.pressed;
+    if (hit[VK_ESCAPE]) { quit_ = true; return; }
+    const int was = item_;
+    if (hit[VK_DOWN]) item_ = (item_ + 1) % ITEMS;
+    if (hit[VK_UP]) item_ = (item_ + ITEMS - 1) % ITEMS;
+    if (item_ != was) blip();
+    const int turn = (hit[VK_RIGHT] ? 1 : 0) - (hit[VK_LEFT] ? 1 : 0);
+    const bool go = hit[VK_RETURN] || hit[VK_SPACE];
+    if (item_ == LEVEL && (turn || go)) { level_ = (level_ + (turn ? turn : 1) + LEVEL_COUNT) % LEVEL_COUNT; blip(); }
+    if (item_ == SOUND && (turn || go) && sound_) sound_->mute(!sound_->muted());
+    if (!go) return;
+    if (item_ == QUIT) quit_ = true;
+    if (item_ <= PLAY_SHIP) { blip(); play((Mode)item_, false); }
+    if (item_ == WATCH) { blip(); play(BOTH, true); }
+}
+
+void Game::fly(Window& win, float dt) {
+    const bool* hit = win.pressed;
+    auto axis = [&](int a, int b) { return (win.down[a] ? 1.0f : 0.0f) - (win.down[b] ? 1.0f : 0.0f); };
+    if (hit[VK_ESCAPE]) { demo(); return; }
+    if (hit['N']) { ++weather_; begin(a_.ship); }
+    if (hit['R']) begin(a_.ship);
+    if (screen_ == OVER && over_for_ > 1 && hit[VK_RETURN]) { next(); return; }
+    if (hit['P'] && screen_ == FLYING) paused_ = !paused_;
+    if (hit[VK_F1]) telemetry_ = !telemetry_;
+    if (hit['M'] && sound_) { sound_->mute(!sound_->muted()); say(sound_->muted() ? "Sound off" : "Sound on"); }
+    if (hit[VK_OEM_4]) speed_ = maxf(speed_ * 0.5f, 0.125f);
+    if (hit[VK_OEM_6]) speed_ = minf(speed_ * 2.0f, 2.0f);
+    if (screen_ == BRIEF) {
+        bool go = hit[VK_RETURN];
+        for (int k : {VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, VK_SPACE, (int)'W', (int)'S', (int)'H', (int)'G'}) go |= hit[k];
+        if (go) { screen_ = FLYING; blip(); if (hit[VK_SPACE]) return; }  // Space here only means go
+    }
+    Stick& k = a_.stick;
+    const EnvState& e = a_.e;
+    if (screen_ == FLYING && !paused_ && e.outcome == RUNNING) {
+        if (hit['G']) {
+            if (a_.agent) { a_.give(false); watch_ = false; blip(); }
+            else if (a_.brain) { a_.give(true); blip(); }
+            else say("No trained agent to hand over to: its file in policies is missing");
+        }
+        const bool lit = burning(e) > 0;
+        if (hit['H'] && !a_.agent) {
+            if (k.assist && lit) { k.burn = true; k.power = status_.lever; }
+            k.assist = !k.assist;
+        }
+        if (hit[VK_SPACE] && !a_.agent) {
+            if (a_.ship) k.burn = true;  // the flip happens once
+            else {
+                k.burn = k.assist || !k.burn;
+                if (k.burn && k.power <= 0) k.power = hover_power(a_.cfg, read_flight(a_.cfg, e));
+            }
+        }
+        // The arrows follow the screen: up is away from the camera.
+        const float kx = axis(VK_RIGHT, VK_LEFT), ky = axis(VK_UP, VK_DOWN), both = kx != 0 && ky != 0 ? 0.7071f : 1.0f;
+        k.x = (right_.x * kx - right_.y * ky) * both;
+        k.y = (right_.y * kx + right_.x * ky) * both;
+        const float ws = axis('W', 'S');
+        k.trim = ws;
+        if (a_.ship && status_.belly && k.trim > 0 && !hit['W']) k.trim = 0;  // W flips it too, but not by being held down since before
+        if (!k.assist && ws != 0 && !a_.agent && !(a_.ship && status_.belly)) {
+            if (a_.ship) k.power = clampf(k.power + 0.45f * ws * dt * speed_, 0.10f, 1);
+            else {
+                // Going up, it stops at full power on three engines until W is pressed again.
+                const float top = k.power <= 0.5f && !hit['W'] ? 0.5f : 1.0f;
+                if (hit['W'] && k.power == 0.5f) k.power = 0.505f;
+                k.power = clampf(k.power + 0.45f * ws * dt * speed_, 0, top);
+                // Engines cannot run below 40 %, so the bottom of the lever shuts them down.
+                if (ws > 0) k.burn = true;
+                else if (k.power <= 0) k.burn = false;
+            }
+        }
+    }
+    for (int c = 0; c < CAM_COUNT; ++c) if (hit['1' + c] && c != CAM_FREE && c != CAM_AUTO) {
+        if (c == CAM_ORBIT) orbit_.take_over(view_, a_.world(), shown());
+        cam_ = c;
+    }
+    if (hit['C']) { face(); cam_ = CAM_ORBIT; }
+    if (win.mouse_dx != 0 || win.mouse_dy != 0 || win.wheel != 0) {
+        if (cam_ != CAM_ORBIT) orbit_.take_over(view_, a_.world(), shown());
+        cam_ = CAM_ORBIT;
+        orbit_.drag(win.mouse_dx, win.mouse_dy, win.wheel);
+    }
+    if (hit[VK_F3]) say(a_.ship ? "Only the booster's round can be saved as a video" : start_capture(rec_));
+}
+
+// Reads the display as a person would, and presses the keys it says.
+void Game::bot(Window& win, float dt) const {
+    std::memset(win.down, 0, sizeof win.down);
+    std::memset(win.pressed, 0, sizeof win.pressed);
+    auto every = [&](float s) { return floorf((clock_ + dt) / s) != floorf(clock_ / s); };
+    if (screen_ != FLYING) { win.pressed[VK_RETURN] = every(screen_ == OVER ? 6.0f : 2.5f); return; }
+    for (auto& k : {std::make_pair("RIGHT", VK_RIGHT), {"LEFT", VK_LEFT}, {"UP", VK_UP}, {"DOWN", VK_DOWN}})
+        win.down[k.second] = status_.way.find(k.first) != std::string::npos;
+    win.down['S'] = status_.lined;
+}
+
+// ---- Picture ----
+
+Camera Game::camera(const EnvState& e) const {
+    const WorldConfig& w = a_.world();
+    Camera c;
+    if (cam_ == CAM_ORBIT) c = orbit_.view(w, e);
+    else if (cam_ == CAM_ONBOARD && a_.ship) {  // on the bare side, along the hull to the aft flap
+        auto body = [&](float x, float y, float z) { return e.pos + rotate(e.q, v3(x, y, z)); };
+        c.pos = body(-6.2f, 3.8f, 27);
+        c.fov_y = 46 * kDeg;
+        c.look_at(body(-2.6f, 5.4f, 9), rotate(e.q, v3(-1, 0, 0)));
+    } else {
+        c = scene_camera(cam_, w, local(e));
+        c.pos = c.pos + a_.tower();
+    }
+    if (a_.lost() && t_ >= ended_) c = stand_back(c, blast_at(), t_ - ended_, 1.4f);
+    return c;
+}
+
+void Game::draw_scene(const EnvState& e, const Camera& cam, int w, int h) {
+    const LaunchConfig& c = a_.lc;
+    const bool wreck = a_.lost() && t_ >= ended_;
+    FlightView v;
+    ShipView u;
+    EnvState pad;
+    v.twin = true;
+    v.place = axis_angle(v3(0, 0, 1), -c.site.turn);
+    v.twin_arm = c.sim.world.arm_open_angle;
+    v.twin_rail = c.sim.world.rail_z;
+    if (a_.ship) {
+        pad = pad2_.frames.back();
+        for (int i = 0; i < 2; ++i) { pad.f.wind[i] = e.f.wind[i]; pad.f.aloft[i] = e.f.aloft[i]; }
+        v.booster = &pad;
+        v.show_booster = parked_;
+        v.steam = false;
+        v.twin_arm = e.arm_angle;
+        v.twin_rail = e.carriage_z;
+        u.pos = e.pos;
+        u.q = e.q;
+        for (int i = 0; i < 3; ++i) u.level[i] = e.f.level[i];
+        for (int i = 0; i < 4; ++i) u.flap[i] = e.f.fin[i];
+        u.tint = 1;
+        if (!wreck) v.ship = &u;
+        steel_.seek(pad2_, pad2_.duration());
+        v.reach = 46;
+    } else {
+        v.booster = &e;
+        v.show_booster = !wreck;
+        steel_.seek(rec_, t_);
+    }
+    if (wreck) v.blasts.push_back({t_ - ended_, blast_at(), 1.4f, blast_at().z < 170});
+    v.look = e.pos + rotate(e.q, v3(0, 0, 0.5f * a_.world().booster_length));
+    ren_.draw(v, steel_, cam, clock_, w, h);
+}
+
+void Game::draw_menu(GameHud& hud, int w, int h) {
+    const float big = 0.105f * h, row = 0.052f * h, x = 0.07f * w;
+    ren_.bar(0, 0, 0.44f * w, (float)h, v3(0.02f, 0.03f, 0.05f), 0.55f);
+    ren_.title(x, 0.10f * h, "Rocket Landing", kWhite, big);
+    ren_.title(x, 0.10f * h + 1.1f * big, "Catch the booster. Then the ship.", kAmber, 0.036f * h);
+    float y = 0.36f * h;
+    for (int i = 0; i < ITEMS; ++i) {
+        const int best = i <= PLAY_SHIP ? best_.points[i][level_] : 0;
+        std::string s = i == PLAY_BOTH ? "Play: booster, then ship" : i == PLAY_BOOSTER ? "Booster only" : i == PLAY_SHIP ? "Ship only" : i == WATCH ? "Watch the agent"
+                      : i == LEVEL ? std::string("Level:  < ") + level_name(level_) + " >" : i == SOUND ? std::string("Sound:  ") + (sound_ && !sound_->muted() ? "on" : "off") : "Quit";
+        const bool on = i == item_;
+        if (on) ren_.bar(x - 18, y + 0.1f * row, 5, 0.72f * row, kAmber);
+        ren_.title(x, y, s, on ? kWhite : kDim, 0.85f * row);
+        if (best) ren_.title(x + maxf(ren_.title_w(s, 0.85f * row) + 24, 0.22f * w), y + 0.14f * row, fmt("best %.0f", (float)best), kGreen, 0.6f * row);
+        y += row * (i == PLAY_SHIP || i == WATCH ? 1.5f : 1.15f);
+    }
+    hud.foot("Up / Down choose   Left / Right change   Enter go   Esc quit", kDim);
+}
+
+void Game::draw_brief(GameHud& hud, int w, int h) {
+    static const char* booster[] = {
+        "Arrows     fly that way, as you see it; let go to stop",
+        "S          come down            W   more power, climb back up",
+        "It brakes by itself. Put the white dot on the green ring, then hold S."};
+    static const char* ship[] = {
+        "It falls on its belly: LEFT and RIGHT slide it along.",
+        "Space      flip it upright on its engines. Later saves propellant;",
+        "           if you wait too long it flips by itself",
+        "Then       arrows move it over the arms, S comes down, W climbs"};
+    static const char* both[] = {
+        "G          hand over to the agent, or take over from it, at any moment",
+        "H          full manual: your hand on the throttle, 25 % more points",
+        "Drag, wheel  look around, zoom     C  straighten the view     P  pause",
+        "R  try again     N  other weather     M  sound     Esc  menu"};
+    const float lh = ren_.char_h() + 3, width = 76 * ren_.char_w(), x = 0.5f * (w - width), big = 0.06f * h;
+    const int n = a_.ship ? 4 : 3;
+    const float tall = big * 1.5f + (n + 4 + 2.6f) * lh + 34;
+    float y = maxf(0.5f * (h - tall) - 0.04f * h, 12);
+    ren_.panel(x, y, width, tall, 0.80f);
+    y += 14;
+    hud.headline(y, std::string(mode_ == BOTH ? a_.ship ? "Round 2:  " : "Round 1:  " : "") + (a_.ship ? "catch the ship" : "catch the booster"), kWhite, big);
+    y += 1.4f * big;
+    for (int i = 0; i < n; ++i) { ren_.text(x + 22, y, (a_.ship ? ship : booster)[i], kWhite); y += lh; }
+    y += 0.6f * lh;
+    for (const char* s : both) { ren_.text(x + 22, y, s, kDim); y += lh; }
+    y += 0.6f * lh;
+    hud.headline(y, watch_ ? "Enter: watch the agent.  G takes over" : "Enter, or any flight key, to start", kGreen, 1.35f * lh);
+}
+
+void Game::draw_over(GameHud& hud, int w, int h) {
+    const bool won = a_.e.outcome == CAUGHT, finale = won && mode_ == BOTH && a_.ship;
+    const float in = minf(1, over_for_ / 0.4f), big = 0.11f * h, small = 0.034f * h;
+    float y = 0.10f * h;
+    if (!won) {  // the fireball first, with nothing in front of it, and then small and out of its way
+        const float show = clampf((over_for_ - 2.2f) / 0.5f, 0.0f, 1.0f), lost = 0.06f * h, line = 0.026f * h;
+        if (show <= 0) return;
+        y = 0.02f * h;
+        ren_.panel(0.5f * w - 0.34f * h, y - 0.01f * h, 0.68f * h, 1.05f * lost + 3.0f * line, 0.50f * show);
+        hud.headline(y, "LOST", kRed, lost, show);
+        hud.headline(y + 1.05f * lost, verdict(a_), kWhite, line, show);
+        hud.headline(y + 1.05f * lost + 1.4f * line, "Enter: try again     N: other weather     Esc: menu", kDim, 0.85f * line, show);
+        return;
+    }
+    hud.headline(y, finale ? "BOTH CAUGHT!" : "CAUGHT!", kGreen, big, in);
+    hud.headline(y + 1.05f * big, verdict(a_), kWhite, small, in);
+    if (over_for_ < 1.2f) return;
+    const Points& p = won_[a_.ship];
+    const float lh = ren_.char_h() + 4, width = 46 * ren_.char_w();
+    const int rows = 5 + (finale ? 2 : 0);
+    y += 1.05f * big + 1.7f * small;
+    ren_.panel(0.5f * (w - width), y, width, 1.9f * small + rows * lh + 3.4f * small, 0.72f);
+    hud.stars(y + 1.1f * small, p.stars, 1.05f * small);
+    y += 2.2f * small;
+    auto row = [&](const char* name, const std::string& v, V3 c) {
+        ren_.text(0.5f * (w - width) + 20, y, name, c);
+        ren_.text(0.5f * (w + width) - 20 - v.size() * ren_.char_w(), y, v, c);
+        y += lh;
+    };
+    row("Catch", fmt("%.0f", (float)p.caught), kWhite);
+    row("Soft touch", fmt("%.0f", (float)p.soft), kWhite);
+    row("Propellant saved", fmt("%.0f", (float)p.fuel), kWhite);
+    static const char* worth[] = {"x 1.0", "x 1.5", "x 2.0", "x 2.5"};
+    row((std::string("Level: ") + level_name(level_)).c_str(), worth[level_], kDim);
+    const int lost = crashes_[a_.ship];
+    row(p.flown < 0.995f ? "Share you flew yourself" : a_.stick.assist ? "Crashes before this" : "Full manual x 1.25; crashes before this",
+        p.flown < 0.995f ? fmt("%.0f %%", 100 * p.flown) : lost ? fmt("-%.0f", 250.0f * lost) : std::string("none"), kDim);
+    if (finale) {
+        row("Booster", fmt("%.0f", (float)won_[0].total), kWhite);
+        row("Ship", fmt("%.0f", (float)won_[1].total), kWhite);
+    }
+    const int total = finale ? won_[0].total + won_[1].total : p.total;
+    hud.headline(y + 0.2f * small, fmt("%.0f points", (float)total) + (record_ && total && (mode_ != BOTH || finale) ? "   New best!" : ""), kAmber, 1.2f * small);
+    hud.headline(y + 1.7f * small, mode_ == BOTH && !a_.ship ? "Enter: now the ship" : "Enter: back to the menu     R: again", kGreen, 0.85f * small);
+}
+
+void Game::frame(Window& win, float dt) {
+    const bool* hit = win.pressed;
+    clock_ += dt;
+    if (screen_ == MENU) menu(win);
+    else fly(win, dt);
+    if (quit_) return;
+    advance(dt);
+    if (screen_ == MENU) {
+        orbit_.yaw += 0.05f * dt;
+        if (ended_ >= 0 && over_for_ > 9) demo();
+    }
+    const int w = win.width, h = win.height;
+    if (w < 8 || h < 8) { Sleep(20); return; }  // minimised
+    look_ahead();
+    const EnvState e = shown();
+    view_ = camera(e);
+    const V3 r = view_.right();
+    const float flat = maxf(sqrtf(r.x * r.x + r.y * r.y), 1e-3f);
+    right_ = v3(r.x / flat, r.y / flat, 0);
+    status_ = read_status(a_, e, stop_, right_);
+    const Status& s = status_;
+    if (sound_) {
+        const float near_by = 1 / (1 + length(view_.pos - e.pos) / 500), quiet = screen_ == MENU ? 0.35f : 1.0f;
+        const bool gone = paused_ || screen_ == BRIEF || (a_.lost() && t_ >= ended_);
+        sound_->set(gone ? 0 : quiet * near_by * 1.3f * sqrtf(s.run), gone ? 0 : quiet * clampf(length(e.vel) / 350, 0, 1));
+    }
+
+    draw_scene(e, view_, w, h);
+    const bool wreck = a_.lost() && t_ >= ended_;
+    if (!wreck && screen_ != MENU) ren_.beam(a_.target(), view_);
+    GameHud hud(ren_, w, h);
+    notice_left_ -= dt;
+    if (screen_ == MENU) draw_menu(hud, w, h);
+    else {
+        if (telemetry_ && !a_.ship) {
+            HudInfo info;
+            info.cam = cam_; info.speed = speed_; info.paused = paused_;
+            draw_hud(ren_, a_.cfg, e, info, w, h);
+        } else if (!wreck) {
+            hud.numbers(s, std::string(a_.ship ? "Ship, " : "Booster, ") + level_name(level_));
+            hud.map(s, right_);
+            hud.pilot(s, a_.brain != nullptr);
+        }
+        if (screen_ == BRIEF) draw_brief(hud, w, h);
+        else if (screen_ == OVER) draw_over(hud, w, h);
+        else {
+            hud.marker(s, view_);
+            hud.lever(s);
+            if (cam_ != CAM_ONBOARD) hud.middle(s);
+            V3 col = kWhite;
+            const std::string tip = paused_ ? "PAUSED" : advice(s, col);
+            if (!tip.empty()) hud.banner(22, tip, col, 1.7f);
+        }
+        std::string foot = notice_left_ > 0 ? notice_
+            : "Arrows steer   S down   W up   " + std::string(a_.ship ? "Space flip   " : "") + "G agent   H manual   Drag look   C straighten   R retry   N weather   P pause   Esc menu";
+        if (speed_ != 1) foot = fmt("%.3gx speed   ", speed_) + foot;
+        hud.foot(foot, notice_left_ > 0 ? kWhite : kDim);
+    }
+    ren_.flush_overlay();
+    if (hit[VK_F2]) say(save_shot(ren_));
+}
+
+// "2:ENTER 5-7.5:LEFT": a key pressed at a moment, or held down for a while.
+struct Press { float from, to; int key; };
+std::vector<Press> read_keys(const std::string& text) {
+    static const struct { const char* name; int key; } names[] = {{"ENTER", VK_RETURN}, {"SPACE", VK_SPACE}, {"LEFT", VK_LEFT}, {"RIGHT", VK_RIGHT}, {"UP", VK_UP}, {"DOWN", VK_DOWN}, {"ESC", VK_ESCAPE}, {"F1", VK_F1}};
+    std::vector<Press> all;
+    for (size_t i = 0; i < text.size();) {
+        const size_t end = std::min(text.find(' ', i), text.size()), colon = text.find(':', i);
+        if (colon < end) {
+            const std::string when = text.substr(i, colon - i), key = text.substr(colon + 1, end - colon - 1);
+            const size_t dash = when.find('-');
+            Press p = {(float)std::atof(when.c_str()), 0, key.empty() ? 0 : (int)key[0]};
+            p.to = dash == std::string::npos ? p.from + 0.05f : (float)std::atof(when.c_str() + dash + 1);
+            for (auto& n : names) if (key == n.name) p.key = n.key;
+            all.push_back(p);
+        }
+        i = end + 1;
+    }
+    return all;
+}
+
+int fail(const std::string& s) { std::fprintf(stderr, "Error: %s\n", s.c_str()); return 1; }
+
+}  // namespace
+
+int play_game(const GameOptions& o) {
+    const bool hidden = o.video || o.shot;
+    Window win;
+    win.create(o.w, o.h, !hidden);
+    Renderer ren;
+    ren.init(LaunchConfig().sim);
+    if (!hidden) {
+        Sound sound;
+        Game game(ren, o, &sound);
+        auto last = std::chrono::steady_clock::now();
+        while (win.open && !game.over()) {
+            win.poll();
+            const auto now = std::chrono::steady_clock::now();
+            const float dt = minf(std::chrono::duration<float>(now - last).count(), 0.1f);
+            last = now;
+            game.frame(win, dt);
+            if (win.width < 8 || win.height < 8) continue;
+            ren.present(win.width, win.height);
+            win.swap();
+        }
+        return 0;
+    }
+    Game game(ren, o, nullptr);
+    const bool bot = o.keys && !std::strcmp(o.keys, "bot");
+    const std::vector<Press> keys = read_keys(o.keys ? o.keys : "");
+    VideoWriter video;
+    if (o.video) { const std::string err = video.open(o.video, o.w, o.h, o.fps); if (!err.empty()) return fail(err); }
+    std::vector<unsigned char> px;
+    const float dt = 1.0f / o.fps;
+    for (int i = 0; i * dt < o.seconds && !game.over(); ++i) {
+        const float t = i * dt;
+        if (bot) game.bot(win, dt);
+        else for (int k = 0; k < 256; ++k) {
+            bool on = false;
+            for (const Press& p : keys) on |= p.key == k && t >= p.from && t < p.to;
+            win.pressed[k] = on && !win.down[k];
+            win.down[k] = on;
+        }
+        game.frame(win, dt);
+        if (!o.video) continue;
+        ren.read_pixels(px);
+        if (!video.frame(px.data())) { video.close(); return fail("ffmpeg stopped early"); }
+    }
+    if (o.video) { const std::string err = video.close(); if (!err.empty()) return fail(err); std::printf("%s\n", o.video); }
+    if (o.shot) { if (!ren.save_png(o.shot)) return fail(std::string("could not write ") + o.shot); std::printf("%s\n", o.shot); }
+    return 0;
 }

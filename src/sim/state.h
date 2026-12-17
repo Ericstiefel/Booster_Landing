@@ -14,6 +14,7 @@ enum Outcome : int {
     TIMEOUT,
     OUTCOME_COUNT
 };
+inline bool is_crash(int o) { return o >= CRASH_GROUND && o <= CRASH_ARMS; }
 inline const char* outcome_name(int o) {
     static const char* n[] = {"RUNNING", "CAUGHT", "CRASH: GROUND", "CRASH: TOWER",
                               "CRASH: MOUNT", "CRASH: ARMS", "BURNED TOWER", "TIMEOUT"};

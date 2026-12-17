@@ -93,6 +93,26 @@ HD float axial_cd(float mach) {
     return c[4];
 }
 
+// Grid fins. Lattice walls run both ways, so each fin resists flow along its
+// arm as well as across it. They lose some bite near Mach 1.
+HD void fin_loads(const VehicleConfig& v, const FlightState& f, float half_rho, float mach, V3 u, V3 w, float cg, Loads& L) {
+    float cn = v.fin_cn * (1 - 0.3f * maxf(0.0f, 1 - fabsf(mach - 1) / 0.3f));
+    float stall = sinf(v.fin_stall);
+    for (int i = 0; i < 4; ++i) {
+        float cd = cosf(f.fin[i]), sd = sinf(f.fin[i]);
+        V3 r = fin_dir(i), t = v3(-r.y, r.x, 0), z = v3(0, 0, 1);
+        V3 at = v3(r.x * v.fin_r, r.y * v.fin_r, v.fin_z);
+        V3 uf = u + cross(w, v3(at.x, at.y, at.z - cg));
+        V3 chord = z * cd - t * sd, normal = t * cd + z * sd;
+        float s = length(uf);
+        if (s < 1e-3f) continue;
+        V3 F = normal * (-cn * clampf(dot(uf, normal) / s, -stall, stall)) +
+               r * (-cn * clampf(dot(uf, r) / s, -stall, stall)) +
+               chord * (-v.fin_ca * dot(uf, chord) / s);
+        L.add(F * (half_rho * s * s * v.fin_area), at, cg);
+    }
+}
+
 // u, w: velocity through the air and spin, both in the body frame.
 HD void aero_loads(const VehicleConfig& v, const WorldConfig& g, const FlightState& f,
                    const Air& air, V3 u, V3 w, float thrust, float cg, Loads& L) {
@@ -122,23 +142,7 @@ HD void aero_loads(const VehicleConfig& v, const WorldConfig& g, const FlightSta
         L.add(v3(s * ux, s * uy, 0), v3(0, 0, z), cg);
     }
 
-    // Grid fins. Lattice walls run both ways, so each fin resists flow along its
-    // arm as well as across it. They lose some bite near Mach 1.
-    float cn = v.fin_cn * (1 - 0.3f * maxf(0.0f, 1 - fabsf(mach - 1) / 0.3f));
-    float stall = sinf(v.fin_stall);
-    for (int i = 0; i < 4; ++i) {
-        float cd = cosf(f.fin[i]), sd = sinf(f.fin[i]);
-        V3 r = fin_dir(i), t = v3(-r.y, r.x, 0), z = v3(0, 0, 1);
-        V3 at = v3(r.x * v.fin_r, r.y * v.fin_r, v.fin_z);
-        V3 uf = u + cross(w, v3(at.x, at.y, at.z - cg));
-        V3 chord = z * cd - t * sd, normal = t * cd + z * sd;
-        float s = length(uf);
-        if (s < 1e-3f) continue;
-        V3 F = normal * (-cn * clampf(dot(uf, normal) / s, -stall, stall)) +
-               r * (-cn * clampf(dot(uf, r) / s, -stall, stall)) +
-               chord * (-v.fin_ca * dot(uf, chord) / s);
-        L.add(F * (half_rho * s * s * v.fin_area), at, cg);
-    }
+    fin_loads(v, f, half_rho, mach, u, w, cg, L);
 }
 
 // Pins on the rails, and the tank against the arm pads. World frame, about the
@@ -226,6 +230,31 @@ HD V3 gravity(V3 pos, V3 vel) {
     return v3(0, 0, -9.7903f * s * s) - cross(spin, vel) * 2.0f;
 }
 
+// Moves a rigid body by one step, given its centre of mass and that point's velocity and
+// acceleration in the world, and its spin and the torque on it in the body frame.
+HD void move_body(EnvState& e, const MassProps& m, V3 cg, V3 vcg, V3 acc, V3 wb, V3 T, float dt) {
+    cg = cg + vcg * dt + acc * (0.5f * dt * dt);
+    vcg = vcg + acc * dt;
+
+    // Midpoint step, so that a long tumble keeps its angular momentum.
+    auto spin_up = [&](V3 w) {
+        V3 t = T - cross(w, v3(m.It * w.x, m.It * w.y, m.Iz * w.z));
+        return v3(t.x / m.It, t.y / m.It, t.z / m.Iz);
+    };
+    V3 mid = wb + spin_up(wb) * (0.5f * dt);
+    wb = wb + spin_up(mid) * dt;
+    float rate = length(mid);
+    if (rate > 1e-7f) {
+        Quat q = e.q * axis_angle(mid * (1 / rate), rate * dt);
+        float n = 1 / sqrtf(q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z);
+        e.q = quat(q.w * n, q.x * n, q.y * n, q.z * n);
+    }
+    e.omega = rotate(e.q, wb);
+    V3 arm = rotate(e.q, v3(0, 0, m.cg));
+    e.pos = cg - arm;
+    e.vel = vcg - cross(e.omega, arm);
+}
+
 // Advances actuators, weather and motion by one step. False = hard touchdown.
 HD bool step_dynamics(const SimConfig& c, EnvState& e, const Action& a) {
     const VehicleConfig& v = c.vehicle;
@@ -256,27 +285,7 @@ HD bool step_dynamics(const SimConfig& c, EnvState& e, const Action& a) {
     V3 felt = (rotate(e.q, L.force) + push) * (1 / m.mass);
     V3 acc = felt + gravity(cg, vcg);
     e.f.load = length(felt) / kG0;
-    cg = cg + vcg * c.dt + acc * (0.5f * c.dt * c.dt);
-    vcg = vcg + acc * c.dt;
-
-    // Midpoint step, so that a long tumble keeps its angular momentum.
-    V3 T = L.torque + rotate(inv, twist);
-    auto spin_up = [&](V3 w) {
-        V3 t = T - cross(w, v3(m.It * w.x, m.It * w.y, m.Iz * w.z));
-        return v3(t.x / m.It, t.y / m.It, t.z / m.Iz);
-    };
-    V3 mid = wb + spin_up(wb) * (0.5f * c.dt);
-    wb = wb + spin_up(mid) * c.dt;
-    float rate = length(mid);
-    if (rate > 1e-7f) {
-        Quat q = e.q * axis_angle(mid * (1 / rate), rate * c.dt);
-        float n = 1 / sqrtf(q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z);
-        e.q = quat(q.w * n, q.x * n, q.y * n, q.z * n);
-    }
-    e.omega = rotate(e.q, wb);
-    arm = rotate(e.q, v3(0, 0, m.cg));
-    e.pos = cg - arm;
-    e.vel = vcg - cross(e.omega, arm);
+    move_body(e, m, cg, vcg, acc, wb, L.torque + rotate(inv, twist), c.dt);
     e.f.prop = maxf(0.0f, e.f.prop - flow * c.dt);
     return ok;
 }

@@ -1,5 +1,5 @@
 @echo off
-rem Fly the booster yourself: ./play.bat [--level easy|normal|hard|realistic]
+rem The game, catch the booster and then the ship: ./play.bat [--level easy|normal|hard|realistic]
 cd /d "%~dp0"
 set viewer=.\build\Release\viewer.exe
 if exist viewer.exe set viewer=.\viewer.exe

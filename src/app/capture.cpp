@@ -10,23 +10,36 @@ std::string save_shot(Renderer& ren) {
     return std::string(ren.save_png(path) ? "Saved " : "Error: could not write ") + path;
 }
 
-std::string start_capture(const Recording& rec) {
+// captures/NAME_date_time, without an extension.
+static std::string new_name(const char* name) {
     CreateDirectoryA("captures", nullptr);
-    char base[64], log[80], exe[MAX_PATH];
+    char base[96];
     SYSTEMTIME t;
     GetLocalTime(&t);
-    std::snprintf(base, sizeof base, "captures/attempt_%04d%02d%02d_%02d%02d%02d_%03d", t.wYear, t.wMonth, t.wDay,
+    std::snprintf(base, sizeof base, "captures/%s_%04d%02d%02d_%02d%02d%02d_%03d", name, t.wYear, t.wMonth, t.wDay,
                   t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
-    std::snprintf(log, sizeof log, "%s.rlog", base);
-    std::string err = rec.save(log);
-    if (!err.empty()) return "Error: " + err;
+    return base;
+}
+
+static std::string render_video(std::string cmd, const std::string& base) {
+    char exe[MAX_PATH];
     GetModuleFileNameA(nullptr, exe, MAX_PATH);
-    std::string cmd = std::string("\"") + exe + "\" --cam auto --replay " + log + " --video " + base + ".mp4";
+    cmd += " --video " + base + ".mp4";
     STARTUPINFOA si = {sizeof si};
     PROCESS_INFORMATION pi = {};
     if (!CreateProcessA(exe, &cmd[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
         return "Error: could not start the video export";
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
-    return std::string("Rendering ") + base + ".mp4 in the background";
+    return "Rendering " + base + ".mp4 in the background";
+}
+
+std::string start_capture(const Recording& rec) {
+    const std::string base = new_name("attempt"), log = base + ".rlog", err = rec.save(log.c_str());
+    if (!err.empty()) return "Error: " + err;
+    return render_video("viewer --cam auto --replay " + log, base);
+}
+
+std::string start_capture(const char* name, const std::string& more) {
+    return render_video(GetCommandLineA() + more, new_name(name));
 }

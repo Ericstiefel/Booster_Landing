@@ -60,6 +60,13 @@ HD V3 pin_pos(const WorldConfig& w, const EnvState& e, int i) {
     return e.pos + rotate(e.q, v3(0, i == 0 ? w.pin_r : -w.pin_r, w.pin_z));
 }
 
+constexpr float kMissed = 1.5f;  // m the pins can be below the rails before it has gone past the arms
+
+// Lowest the pins can be and still come down onto the rails, with the arms this far from closed.
+HD float lowest_for_arms(const WorldConfig& w, float arm_angle) {
+    return -kMissed + 4 * arm_angle / w.arm_open_angle;
+}
+
 // Automatic arm controller: raise the carriage to catch height, and close the
 // arms when the booster is nearly in place.
 HD void step_arms(const SimConfig& c, EnvState& e) {
@@ -68,7 +75,7 @@ HD void step_arms(const SimConfig& c, EnvState& e) {
     V3 p = e.pos + rotate(e.q, v3(0, 0, w.pin_z));
     float dx = p.x - w.catch_x;
     bool close = p.z - e.carriage_z < w.arm_trigger_height &&
-                 p.z - e.carriage_z > -w.arm_depth &&
+                 (p.z - e.carriage_z > -kMissed || e.touched) &&  // gone past: open, so it can climb back out
                  dx * dx + p.y * p.y < w.arm_trigger_lateral * w.arm_trigger_lateral;
     // Ease off over the last few degrees so the pads meet the tank gently.
     float rate = close ? minf(w.arm_rate, 0.3f * kDeg + 1.5f * e.arm_angle) : w.arm_rate;

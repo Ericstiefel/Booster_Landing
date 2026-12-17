@@ -5,6 +5,7 @@ build/
 
 # Screenshots, recordings, videos and music. The one video on show is media/showcase.mp4, with media/preview.webp as its preview.
 captures/
+best_scores.txt
 *.mp4
 *.rlog
 *.mp3
@@ -17,3 +18,4 @@ captures/
 *.policy.csv
 *.policy.latest
 !policies/agent.policy
+!policies/ship.policy

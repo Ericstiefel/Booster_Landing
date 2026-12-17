@@ -12,11 +12,11 @@ int camera_from_name(const char* n) {
 
 static V3 middle(const WorldConfig& w, const EnvState& e) { return e.pos + rotate(e.q, v3(0, 0, 0.5f * w.booster_length)); }
 
-Camera Orbit::view(const WorldConfig& w, const EnvState& e) const {
+Camera Orbit::view(const WorldConfig& w, const EnvState& e, float ground) const {
     Camera c;
     V3 mid = middle(w, e), f = v3(cosf(pitch) * cosf(yaw), cosf(pitch) * sinf(yaw), sinf(pitch));
     c.pos = mid - f * dist;
-    c.pos.z = maxf(c.pos.z, 2);
+    c.pos.z = maxf(c.pos.z, ground + 2);
     c.fov_y = 50 * kDeg;
     c.look_at(mid);
     return c;
@@ -153,19 +153,15 @@ void draw_hud(Renderer& r, const SimConfig& cfg, const EnvState& e, const HudInf
         int lit = 0;
         float low = 1, high = 0;
         const float zoom = 0.43f * map / cfg.vehicle.outer_radius;
-        auto mark = [&](V3 p, const char* s, V3 c) {
-            r.text(left + 0.5f * (width - r.char_w()) + p.x * zoom, y + 0.5f * (map - r.char_h()) - p.y * zoom, s, c);
-        };
+        auto mark = [&](V3 p, float level, bool dead) { r.lamp(left + 0.5f * width + p.x * zoom, y + 0.5f * map - p.y * zoom, 0.40f * zoom, level, dead); };
         for (int i = 0; i < kOuterEngines; ++i) {
             float a = 2 * kPi * i / kOuterEngines;
-            mark(v3(cosf(a), sinf(a), 0) * cfg.vehicle.outer_radius, "o", dim * 0.45f);
+            mark(v3(cosf(a), sinf(a), 0) * cfg.vehicle.outer_radius, 0, false);
         }
         for (int i = 0; i < kEngines; ++i) {
-            float L = f.level[i], glow = clampf((L - 0.4f) / 0.6f, 0, 1);
-            bool dead = !engine_ok(e, i), on = L > 0.01f;
-            if (on) { ++lit; low = minf(low, L); high = maxf(high, L); }
-            V3 col = dead ? red : on ? amber * (1 - glow) + v3(1, 1, 1) * glow : dim * 0.6f;
-            mark(engine_pos(cfg.vehicle, i), dead ? "x" : on ? "O" : "o", col);
+            float L = f.level[i];
+            if (L > 0.01f) { ++lit; low = minf(low, L); high = maxf(high, L); }
+            mark(engine_pos(cfg.vehicle, i), L, !engine_ok(e, i));
         }
         y += map;
         row(fmt("Engines      %5.0f of %.0f", (float)lit, (float)(kEngines + kOuterEngines)), lit ? amber : dim);
@@ -219,4 +215,20 @@ void draw_hud(Renderer& r, const SimConfig& cfg, const EnvState& e, const HudInf
         r.panel(12, h - 2 * lh - 26, (info.notice.size() + 3) * r.char_w(), lh + 8, 0.62f);
         r.text(x, h - 2 * lh - 20, info.notice, white);
     }
+}
+
+Camera stand_back(Camera c, V3 at, float age, float size) {
+    if (at.z < 170) at.z = 15;  // it spreads along the ground
+    const float root = sqrtf(size), need = 330 * root, d = maxf(length(c.pos - at), 1.0f), s = clampf(age / 1.1f, 0.0f, 1.0f), k = s * s * (3 - 2 * s);
+    V3 way = (c.pos - at) * (1 / d);
+    way.z = clampf(way.z, 0.06f, 0.16f);
+    way = normalize(way);
+    const float away = d < need ? d + (need - d) * k : d;
+    const V3 fwd = c.fwd;
+    if (d < need) c.pos = at + (c.pos - at) * ((1 - k) * away / d) + way * (k * away);
+    c.pos.z = maxf(c.pos.z, 2.0f);
+    c.fov_y += (clampf(maxf(c.fov_y, 2 * atanf(195 * root / away)), 0.0f, 68 * kDeg) - c.fov_y) * k;
+    const V3 aim = normalize(at + v3(0, 0, root * (28 + 11 * minf(age, 10.0f))) - c.pos);
+    c.look_at(c.pos + normalize(fwd * (1 - k) + aim * k));
+    return c;
 }

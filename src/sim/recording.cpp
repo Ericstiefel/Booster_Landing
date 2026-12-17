@@ -21,8 +21,10 @@ EnvState Recording::sample(float t) const {
     if (hi == frames.begin()) return frames.front();
     if (hi == frames.end()) return frames.back();
     const EnvState &a = *(hi - 1), &b = *hi;
-    float f = (step - a.step) / (float)(b.step - a.step);
+    return blend(a, b, (step - a.step) / (float)(b.step - a.step));
+}
 
+EnvState blend(const EnvState& a, const EnvState& b, float f) {
     EnvState e = a;  // discrete fields come from the earlier frame
     e.pos = lerp(a.pos, b.pos, f);
     e.vel = lerp(a.vel, b.vel, f);

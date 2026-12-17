@@ -58,7 +58,8 @@ HD Approach read_approach(const SimConfig& c, const EnvState& e, const Flight& s
     if (fabsf(ey) < 25) a.wait += clampf(5 * (ex - 8), 0.0f, 50.0f);  // keep the exhaust off the tower top
     float drift = sqrtf(s.pv.x * s.pv.x + s.pv.y * s.pv.y), ease = a.height < 25 ? 1.8f : 1.0f;
     a.locked = a.err < kCatchRadius - 3 && a.height < kLockHeight;
-    a.lined = a.err < 4 * ease && fabsf(e.pos.y) < 3 * ease && drift < 2 * ease;
+    a.lined = a.err < 4 * ease && fabsf(e.pos.y) < 3 * ease && drift < 2 * ease &&
+              (e.touched || a.height > lowest_for_arms(w, e.arm_angle));  // or else back up and try again
     return a;
 }
 // Fastest descent this far above a stop that still leaves an easy brake.
@@ -68,7 +69,7 @@ HD float descent_pace(float left, float brake, float most) {
 
 // Allowances for a human at the controls; everything else is as the agent has it.
 inline void set_player(SimConfig& c) {
-    c.max_time = 180;
+    c.max_time = 600;  // the propellant is the limit, not the clock
     c.autopilot = 2;
     c.vehicle.landing_prop = 100000;  // a person takes longer than the pilot
     if (c.level == LEVEL_EASY) c.spawn.pos.z = maxf(c.spawn.pos.z, 1800);  // time to find the keys

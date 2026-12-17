@@ -4,6 +4,9 @@
 #include <string>
 #include <vector>
 
+// The state a share f of the way from a to b.
+EnvState blend(const EnvState& a, const EnvState& b, float f);
+
 struct Recording {
     SimConfig cfg;
     std::vector<EnvState> frames;  // frames.back() is the state when the attempt ended
